@@ -289,3 +289,52 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
     client.release();
   }
 }
+
+// Returns every issued line to its stock lot, then deletes the issue (its items cascade).
+export async function DELETE(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
+  const client = await pgPool.connect();
+  const query = (text: string, params?: unknown[]) => client.query(text, params);
+  let inTransaction = false;
+
+  try {
+    const idValidation = idParamSchema.safeParse(await context.params);
+    if (!idValidation.success) return apiError('Invalid id parameter', 400);
+    const { id } = idValidation.data;
+
+    await client.query('BEGIN');
+    inTransaction = true;
+
+    const issueResult = await client.query<{ issue_no: string }>(
+      `SELECT issue_no FROM public.inventory_issue WHERE id = $1 FOR UPDATE`,
+      [id]
+    );
+    const issue = issueResult.rows[0];
+    if (!issue) {
+      await client.query('ROLLBACK');
+      return apiError('Issue not found', 404);
+    }
+
+    const itemsResult = await client.query<{ stock_lot_id: number; issued_qty: number; total_value: number }>(
+      `SELECT stock_lot_id, issued_qty::float8 AS issued_qty, total_value::float8 AS total_value
+       FROM public.inventory_issue_item
+       WHERE issue_id = $1`,
+      [id]
+    );
+    for (const item of itemsResult.rows) {
+      await restoreStockLot(query, Number(item.stock_lot_id), Number(item.issued_qty), Number(item.total_value));
+    }
+    await client.query(`DELETE FROM public.inventory_issue WHERE id = $1`, [id]);
+    await client.query('COMMIT');
+
+    return apiSuccess({ id, issue_no: issue.issue_no }, `ลบใบเบิกจ่าย ${issue.issue_no} และคืนสินค้าเข้าคลังแล้ว`);
+  } catch (error) {
+    if (inTransaction) await client.query('ROLLBACK');
+    console.error('Error deleting inventory issue:', error);
+    return apiError(
+      error instanceof Error ? error.message : 'Failed to delete inventory issue',
+      error instanceof InventoryIssueRuleError ? 400 : 500
+    );
+  } finally {
+    client.release();
+  }
+}

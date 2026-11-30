@@ -1,7 +1,7 @@
 ﻿'use client';
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { History, Pencil, Plus, Trash2, X } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { InventoryBreadcrumbs } from '../_components/inventory-breadcrumbs';
 import { SortableHeader } from '../_components/sortable-header';
@@ -24,28 +24,7 @@ type StockRow = {
   last_delivery_note_no: string | null;
 };
 
-type StockLotDetailRow = {
-  receipt_item_id: number;
-  receipt_id: number;
-  receipt_no: string;
-  receipt_type: 'OPENING_BALANCE' | 'DELIVERY_NOTE';
-  receipt_date: string;
-  receipt_note: string | null;
-  stock_lot_id: number;
-  product_id: number;
-  product_code: string;
-  product_name: string;
-  unit: string | null;
-  lot_no: string;
-  total_received_qty: number;
-  total_received_value: number;
-  last_delivery_note_no: string | null;
-  qty_on_hand: number;
-  last_received_at: string | null;
-  issue_count: number;
-  has_issue_history: boolean;
-};
-
+// One receipt or issue line of a product; line_id is the receipt item or issue item id.
 type StockMovementRow = {
   kind: 'RECEIPT' | 'ISSUE';
   line_id: number;
@@ -53,11 +32,19 @@ type StockMovementRow = {
   doc_no: string;
   doc_date: string;
   receipt_type: 'OPENING_BALANCE' | 'DELIVERY_NOTE' | null;
-  reference: string | null;
+  delivery_note_no: string | null;
+  receipt_note: string | null;
+  department_name: string | null;
   lot_no: string;
   qty: number;
   value: number;
   balance: number;
+  has_issue_history: boolean;
+};
+
+type IssueDetailResponse = {
+  issue: { id: number; issue_no: string; issue_date: string; requesting_department_id: number; note: string | null };
+  items: Array<{ id: number; stock_lot_id: number; issued_qty: number }>;
 };
 
 type ReceiptItemEditorState = {
@@ -119,7 +106,6 @@ type ReceiptFormItem = {
 
 type SortOrder = 'asc' | 'desc';
 type StockSortKey = 'product_code' | 'product_name' | 'unit' | 'total_qty' | 'avg_unit_price' | 'total_value';
-type LotSortKey = 'lot_no' | 'last_received_at' | 'last_delivery_note_no' | 'total_received_qty' | 'total_received_value' | 'qty_on_hand';
 type ReceiptSortKey = 'product_code' | 'product_name' | 'lot_no' | 'received_qty' | 'total_price';
 
 function formatDate(value: string | null) {
@@ -154,8 +140,6 @@ export default function InventoryStockPage() {
   const [lotFilter, setLotFilter] = useState('');
   const [stockSortBy, setStockSortBy] = useState<StockSortKey>('product_code');
   const [stockSortOrder, setStockSortOrder] = useState<SortOrder>('asc');
-  const [lotSortBy, setLotSortBy] = useState<LotSortKey>('last_received_at');
-  const [lotSortOrder, setLotSortOrder] = useState<SortOrder>('asc');
   const [categoryOptions, setCategoryOptions] = useState<string[]>([]);
   const [categoryTypeMap, setCategoryTypeMap] = useState<Record<string, string[]>>({});
   const [rows, setRows] = useState<StockRow[]>([]);
@@ -167,11 +151,9 @@ export default function InventoryStockPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [totalCount, setTotalCount] = useState(0);
-  const [expandedProductIds, setExpandedProductIds] = useState<number[]>([]);
-  const [lotRowsByProduct, setLotRowsByProduct] = useState<Record<number, StockLotDetailRow[]>>({});
-  const [lotLoadingByProduct, setLotLoadingByProduct] = useState<Record<number, boolean>>({});
-  // null while loading; a missing key means not fetched yet
-  const [movementsByProduct, setMovementsByProduct] = useState<Record<number, StockMovementRow[] | null>>({});
+  const [historyProduct, setHistoryProduct] = useState<StockRow | null>(null);
+  // null while loading
+  const [historyRows, setHistoryRows] = useState<StockMovementRow[] | null>(null);
   const [lotEditor, setLotEditor] = useState<ReceiptItemEditorState | null>(null);
   const [lotEditorSaving, setLotEditorSaving] = useState(false);
   const [lotEditorMessage, setLotEditorMessage] = useState('');
@@ -226,47 +208,18 @@ export default function InventoryStockPage() {
     });
   }, [receiptItems, receiptSortBy, receiptSortOrder]);
 
-  const fetchLotRows = async (productId: number) => {
-    setLotLoadingByProduct((prev) => ({ ...prev, [productId]: true }));
-    try {
-      const params = new URLSearchParams({
-        product_id: String(productId),
-        page_size: '100',
-        order_by: lotSortBy,
-        sort_order: lotSortOrder,
-      });
-      const response = await fetch(`/api/inventory/stock/lots?${params.toString()}`);
-      const payload: ApiResponse<StockLotDetailRow[]> = await response.json();
-
-      if (!response.ok || !payload.success) {
-        throw new Error(payload.error || 'โหลดรายละเอียดล็อตไม่สำเร็จ');
-      }
-
-      setLotRowsByProduct((prev) => ({
-        ...prev,
-        [productId]: payload.data || [],
-      }));
-    } catch (error) {
-      console.error(error);
-      setLotRowsByProduct((prev) => ({ ...prev, [productId]: [] }));
-      setMessage(error instanceof Error ? error.message : 'โหลดรายละเอียดล็อตไม่สำเร็จ');
-    } finally {
-      setLotLoadingByProduct((prev) => ({ ...prev, [productId]: false }));
-    }
-  };
-
   const fetchMovements = async (productId: number) => {
-    setMovementsByProduct((prev) => ({ ...prev, [productId]: null }));
+    setHistoryRows(null);
     try {
       const response = await fetch(`/api/inventory/stock/movements?product_id=${productId}`);
       const payload: ApiResponse<StockMovementRow[]> = await response.json();
       if (!response.ok || !payload.success) {
         throw new Error(payload.error || 'โหลดประวัติรับ-จ่ายไม่สำเร็จ');
       }
-      setMovementsByProduct((prev) => ({ ...prev, [productId]: payload.data || [] }));
+      setHistoryRows(payload.data || []);
     } catch (error) {
       console.error(error);
-      setMovementsByProduct((prev) => ({ ...prev, [productId]: [] }));
+      setHistoryRows([]);
       setMessage(error instanceof Error ? error.message : 'โหลดประวัติรับ-จ่ายไม่สำเร็จ');
     }
   };
@@ -343,21 +296,6 @@ export default function InventoryStockPage() {
     return () => window.clearTimeout(timeout);
   }, [page, pageSize, search, categoryFilter, typeFilter, lotFilter, stockSortBy, stockSortOrder]);
 
-  useEffect(() => {
-    setExpandedProductIds([]);
-    setLotRowsByProduct({});
-    setLotLoadingByProduct({});
-    setMovementsByProduct({});
-  }, [page, pageSize, search, categoryFilter, typeFilter, lotFilter, stockSortBy, stockSortOrder]);
-
-  useEffect(() => {
-    if (expandedProductIds.length === 0) return;
-    setLotRowsByProduct({});
-    setLotLoadingByProduct({});
-    expandedProductIds.forEach((productId) => {
-      void fetchLotRows(productId);
-    });
-  }, [lotSortBy, lotSortOrder]);
 
   useEffect(() => {
     if (!categoryFilter.trim()) return;
@@ -462,58 +400,138 @@ export default function InventoryStockPage() {
     setPage(1);
   };
 
-  const handleLotSort = (nextKey: string) => {
-    const typedKey = nextKey as LotSortKey;
-    setLotSortOrder((currentOrder) => toggleSort(lotSortBy, currentOrder, typedKey));
-    setLotSortBy(typedKey);
-  };
-
   const handleReceiptSort = (nextKey: string) => {
     const typedKey = nextKey as ReceiptSortKey;
     setReceiptSortOrder((currentOrder) => toggleSort(receiptSortBy, currentOrder, typedKey));
     setReceiptSortBy(typedKey);
   };
 
-  const toggleExpandedRow = async (productId: number) => {
-    if (expandedProductIds.includes(productId)) {
-      setExpandedProductIds((prev) => prev.filter((id) => id !== productId));
-      return;
-    }
-
-    setExpandedProductIds((prev) => [...prev, productId]);
-
-    await Promise.all([
-      !lotRowsByProduct[productId] && !lotLoadingByProduct[productId] ? fetchLotRows(productId) : null,
-      movementsByProduct[productId] === undefined ? fetchMovements(productId) : null,
-    ]);
+  const openHistory = async (product: StockRow) => {
+    setHistoryProduct(product);
+    await fetchMovements(product.product_id);
   };
 
-  const openLotEditor = (lotRow: StockLotDetailRow) => {
-    if (!canEdit) return;
+  const openLotEditor = (movement: StockMovementRow, product: StockRow) => {
+    if (!canEdit || movement.kind !== 'RECEIPT') return;
+    const receiptType = movement.receipt_type ?? 'DELIVERY_NOTE';
     setLotEditorMessage('');
     setLotEditor({
-      receipt_item_id: lotRow.receipt_item_id,
-      receipt_id: lotRow.receipt_id,
-      receipt_no: lotRow.receipt_no,
-      receipt_type: lotRow.receipt_type,
-      receipt_date: lotRow.receipt_date.slice(0, 10),
-      delivery_note_no: lotRow.receipt_type === 'DELIVERY_NOTE' ? lotRow.last_delivery_note_no || '' : '',
-      note: lotRow.receipt_type === 'OPENING_BALANCE' ? lotRow.receipt_note || '' : '',
-      product_code: lotRow.product_code,
-      product_name: lotRow.product_name,
-      product_unit: lotRow.unit || '-',
-      lot_no: lotRow.lot_no,
-      received_qty: String(Number(lotRow.total_received_qty || 0)),
-      total_price: String(Number(lotRow.total_received_value || 0)),
-      product_id: lotRow.product_id,
-      has_issue_history: lotRow.has_issue_history,
+      receipt_item_id: movement.line_id,
+      receipt_id: movement.doc_id,
+      receipt_no: movement.doc_no,
+      receipt_type: receiptType,
+      receipt_date: movement.doc_date.slice(0, 10),
+      delivery_note_no: receiptType === 'DELIVERY_NOTE' ? movement.delivery_note_no || '' : '',
+      note: receiptType === 'OPENING_BALANCE' ? movement.receipt_note || '' : '',
+      product_code: product.product_code,
+      product_name: product.product_name,
+      product_unit: product.unit || '-',
+      lot_no: movement.lot_no,
+      received_qty: String(movement.qty),
+      total_price: String(movement.value),
+      product_id: product.product_id,
+      has_issue_history: movement.has_issue_history,
     });
   };
 
+  // Edits and deletes are made from the history modal, so its rows reload with the stock list.
   const refreshAfterLotMutation = async (productId: number) => {
-    await fetchStockData();
-    if (expandedProductIds.includes(productId)) {
-      await Promise.all([fetchLotRows(productId), fetchMovements(productId)]);
+    await Promise.all([fetchStockData(), fetchMovements(productId)]);
+  };
+
+  const showError = async (title: string, error: unknown) => {
+    console.error(error);
+    const text = error instanceof Error ? error.message : title;
+    setMessage(text);
+    await Swal.fire({ icon: 'error', title, text });
+  };
+
+  // An issue line is changed by re-saving its whole issue through PUT /api/inventory/issues/:id,
+  // which returns the old quantities to stock and re-checks the quota. Removing the last line
+  // deletes the issue.
+  const saveIssueLines = async (
+    movement: StockMovementRow,
+    nextQty: (item: IssueDetailResponse['items'][number]) => number | null
+  ) => {
+    const detailResponse = await fetch(`/api/inventory/issues/${movement.doc_id}`);
+    const detail: ApiResponse<IssueDetailResponse> = await detailResponse.json();
+    if (!detailResponse.ok || !detail.success) {
+      throw new Error(detail.error || 'โหลดใบเบิกจ่ายไม่สำเร็จ');
+    }
+
+    const items = detail.data.items
+      .map((item) => ({ stock_lot_id: item.stock_lot_id, issued_qty: nextQty(item) }))
+      .filter((item): item is { stock_lot_id: number; issued_qty: number } => item.issued_qty !== null);
+    const { issue } = detail.data;
+    const response =
+      items.length === 0
+        ? await fetch(`/api/inventory/issues/${movement.doc_id}`, { method: 'DELETE' })
+        : await fetch(`/api/inventory/issues/${movement.doc_id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              issue_date: issue.issue_date,
+              requesting_department_id: issue.requesting_department_id,
+              note: issue.note ?? undefined,
+              items,
+            }),
+          });
+    const payload: ApiResponse<unknown> & { message?: string } = await response.json();
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.error || 'บันทึกใบเบิกจ่ายไม่สำเร็จ');
+    }
+    return items.length === 0;
+  };
+
+  const handleEditIssueLine = async (movement: StockMovementRow, product: StockRow) => {
+    if (!canEdit) return;
+    const input = await Swal.fire({
+      title: `แก้ไขจำนวนจ่าย ${movement.doc_no}`,
+      text: `${product.product_code} / LOT ${movement.lot_no} (${movement.department_name || '-'})`,
+      input: 'number',
+      inputValue: String(movement.qty),
+      inputAttributes: { min: '1', step: '1' },
+      showCancelButton: true,
+      confirmButtonText: 'บันทึก',
+      cancelButtonText: 'ยกเลิก',
+      inputValidator: (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? null : 'จำนวนต้องเป็นจำนวนเต็มมากกว่า 0'),
+    });
+    if (!input.isConfirmed) return;
+
+    try {
+      const qty = Number(input.value);
+      await saveIssueLines(movement, (item) => (item.id === movement.line_id ? qty : Number(item.issued_qty)));
+      await refreshAfterLotMutation(product.product_id);
+      setMessage(`แก้ไขจำนวนจ่าย ${movement.doc_no} ${product.product_code} เป็น ${qty.toLocaleString('th-TH')} ${product.unit || ''}`);
+    } catch (error) {
+      await showError('แก้ไขรายการจ่ายไม่สำเร็จ', error);
+    }
+  };
+
+  const handleDeleteIssueLine = async (movement: StockMovementRow, product: StockRow) => {
+    if (!canDelete) return;
+    const confirmation = await Swal.fire({
+      icon: 'warning',
+      title: 'ยืนยันลบรายการจ่าย',
+      text: `${movement.doc_no} ${product.product_code} / LOT ${movement.lot_no} จำนวน ${movement.qty.toLocaleString('th-TH')} ${product.unit || ''} จะถูกคืนเข้าคลัง`,
+      showCancelButton: true,
+      confirmButtonText: 'ลบรายการ',
+      cancelButtonText: 'ยกเลิก',
+      confirmButtonColor: '#dc2626',
+      reverseButtons: true,
+    });
+    if (!confirmation.isConfirmed) return;
+
+    try {
+      const deletedIssue = await saveIssueLines(movement, (item) => (item.id === movement.line_id ? null : Number(item.issued_qty)));
+      await refreshAfterLotMutation(product.product_id);
+      setMessage(
+        deletedIssue
+          ? `ลบใบเบิกจ่าย ${movement.doc_no} และคืนสินค้าเข้าคลังแล้ว`
+          : `ลบรายการจ่าย ${product.product_code} ออกจาก ${movement.doc_no} และคืนสินค้าเข้าคลังแล้ว`
+      );
+    } catch (error) {
+      await showError('ลบรายการจ่ายไม่สำเร็จ', error);
     }
   };
 
@@ -579,9 +597,17 @@ export default function InventoryStockPage() {
     }
   };
 
-  const handleDeleteLotReceiptItem = async (lotRow: StockLotDetailRow) => {
+  const handleDeleteLotReceiptItem = async (movement: StockMovementRow, product: StockRow) => {
     if (!canDelete) return;
-    if (lotRow.has_issue_history) {
+    const lotRow = {
+      receipt_item_id: movement.line_id,
+      product_id: product.product_id,
+      product_code: product.product_code,
+      lot_no: movement.lot_no,
+      total_received_qty: movement.qty,
+      unit: product.unit,
+    };
+    if (movement.has_issue_history) {
       await Swal.fire({
         icon: 'warning',
         title: 'ไม่สามารถลบ LOT นี้ได้',
@@ -855,21 +881,8 @@ export default function InventoryStockPage() {
                   </tr>
                 ) : (
                   rows.map((row, index) => {
-                    const isExpanded = expandedProductIds.includes(row.product_id);
-                    const lotRows = lotRowsByProduct[row.product_id] || [];
-                    const lotLoading = !!lotLoadingByProduct[row.product_id];
-
                     return (
-                      <Fragment key={row.product_id}>
-                        <tr
-                          className={
-                            isExpanded
-                              ? 'bg-emerald-100/80 hover:bg-emerald-100'
-                              : Number(row.total_qty) <= 0
-                                ? 'bg-rose-50/40 hover:bg-rose-50'
-                                : 'hover:bg-gray-50'
-                          }
-                        >
+                        <tr key={row.product_id} className={Number(row.total_qty) <= 0 ? 'bg-rose-50/40 hover:bg-rose-50' : 'hover:bg-gray-50'}>
                           <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-700 align-top">{(page - 1) * pageSize + index + 1}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-700 align-top">{row.product_code || '-'}</td>
                           <td className="w-[320px] pr-2 py-2 text-xs text-gray-700">
@@ -895,154 +908,15 @@ export default function InventoryStockPage() {
                           <td className="px-3 py-2 text-right align-top">
                             <button
                               type="button"
-                              onClick={() => void toggleExpandedRow(row.product_id)}
-                              aria-label={isExpanded ? `ยุบรายละเอียด ${row.product_code}` : `ขยายรายละเอียด ${row.product_code}`}
-                              title={isExpanded ? 'ยุบรายละเอียด' : 'ขยายรายละเอียด'}
+                              onClick={() => void openHistory(row)}
+                              aria-label={`ประวัติรับ-จ่าย ${row.product_code}`}
+                              title="ประวัติรับ-จ่าย"
                               className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-gray-300 text-gray-700 hover:bg-gray-100"
                             >
-                              {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                              <History className="h-4 w-4" />
                             </button>
                           </td>
                         </tr>
-                        {isExpanded ? (
-                          <tr className="bg-emerald-50/70">
-                            <td colSpan={8} className="px-4 py-3">
-                              <div className="rounded-lg border border-emerald-200 bg-emerald-50">
-                                <div className="border-b border-emerald-200 px-3 py-2 text-xs font-medium text-emerald-800">
-                                  รายละเอียดล็อตของ {row.product_code}
-                                </div>
-                                <table className="min-w-full text-xs">
-                                  <thead className="bg-emerald-100 text-left text-emerald-700">
-                                    <tr>
-                                      <th className="px-3 py-2">
-                                        <SortableHeader label="LOT-NO" sortKey="lot_no" activeKey={lotSortBy} activeOrder={lotSortOrder} onSort={handleLotSort} />
-                                      </th>
-                                      <th className="px-3 py-2">
-                                        <SortableHeader label="วันที่รับเข้าคลัง" sortKey="last_received_at" activeKey={lotSortBy} activeOrder={lotSortOrder} onSort={handleLotSort} />
-                                      </th>
-                                      <th className="px-3 py-2">
-                                        <SortableHeader label="เลขที่ใบส่งของ" sortKey="last_delivery_note_no" activeKey={lotSortBy} activeOrder={lotSortOrder} onSort={handleLotSort} />
-                                      </th>
-                                      <th className="px-3 py-2 text-right">
-                                        <SortableHeader label="จำนวนที่รับ" sortKey="total_received_qty" activeKey={lotSortBy} activeOrder={lotSortOrder} onSort={handleLotSort} align="right" />
-                                      </th>
-                                      <th className="px-3 py-2 text-right">
-                                        <SortableHeader label="มูลค่ารวมตอนรับเข้า (บาท)" sortKey="total_received_value" activeKey={lotSortBy} activeOrder={lotSortOrder} onSort={handleLotSort} align="right" />
-                                      </th>
-                                      <th className="px-3 py-2 text-right">
-                                        <SortableHeader label="คงเหลือในคลัง" sortKey="qty_on_hand" activeKey={lotSortBy} activeOrder={lotSortOrder} onSort={handleLotSort} align="right" />
-                                      </th>
-                                      <th className="px-3 py-2 text-right">จัดการ</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-emerald-100 bg-white/70">
-                                    {lotLoading ? (
-                                      <tr>
-                                        <td colSpan={7} className="px-3 py-4 text-center text-emerald-600">กำลังโหลดรายละเอียดล็อต...</td>
-                                      </tr>
-                                    ) : lotRows.length === 0 ? (
-                                      <tr>
-                                        <td colSpan={7} className="px-3 py-4 text-center text-emerald-600">ไม่พบรายละเอียดล็อต</td>
-                                      </tr>
-                                    ) : (
-                                      lotRows.map((lotRow) => (
-                                        <tr key={lotRow.receipt_item_id} className="hover:bg-emerald-100/60">
-                                          <td className="px-3 py-2 text-emerald-900">{lotRow.lot_no || '-'}</td>
-                                          <td className="px-3 py-2 text-emerald-900">{formatDate(lotRow.last_received_at)}</td>
-                                          <td className="px-3 py-2 text-emerald-900">{lotRow.last_delivery_note_no || '-'}</td>
-                                          <td className="px-3 py-2 text-right text-emerald-900">{Number(lotRow.total_received_qty).toLocaleString('th-TH')}</td>
-                                          <td className="px-3 py-2 text-right text-emerald-900">
-                                            {Number(lotRow.total_received_value).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                          </td>
-                                          <td className="px-3 py-2 text-right text-emerald-900">{Number(lotRow.qty_on_hand).toLocaleString('th-TH')}</td>
-                                          <td className="px-3 py-2 text-right">
-                                            <div className="flex justify-end gap-2">
-                                              <button
-                                                type="button"
-                                                onClick={() => openLotEditor(lotRow)}
-                                                aria-label={`แก้ไข ${lotRow.product_code} ${lotRow.lot_no}`}
-                                                title={lotRow.has_issue_history ? 'ต้องลบใบเบิกจ่ายก่อนจึงจะแก้ไข LOT นี้ได้' : 'แก้ไข'}
-                                                disabled={lotRow.has_issue_history || !canEdit}
-                                                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-300 text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300 disabled:hover:bg-transparent"
-                                              >
-                                                <Pencil className="h-4 w-4" />
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={() => void handleDeleteLotReceiptItem(lotRow)}
-                                                aria-label={`ลบ ${lotRow.product_code} ${lotRow.lot_no}`}
-                                                title={lotRow.has_issue_history ? 'ต้องลบใบเบิกจ่ายก่อนจึงจะลบ LOT นี้ได้' : 'ลบ'}
-                                                disabled={lotRow.has_issue_history || !canDelete}
-                                                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-red-300 text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300 disabled:hover:bg-transparent"
-                                              >
-                                                <Trash2 className="h-4 w-4" />
-                                              </button>
-                                            </div>
-                                          </td>
-                                        </tr>
-                                      ))
-                                    )}
-                                  </tbody>
-                                </table>
-                              </div>
-                              <div className="mt-3 rounded-lg border border-sky-200 bg-sky-50">
-                                <div className="border-b border-sky-200 px-3 py-2 text-xs font-medium text-sky-800">
-                                  ประวัติรับ-จ่ายของ {row.product_code}
-                                </div>
-                                <table className="min-w-full text-xs">
-                                  <thead className="bg-sky-100 text-left text-sky-700">
-                                    <tr>
-                                      <th className="px-3 py-2">วันที่</th>
-                                      <th className="px-3 py-2">เลขที่เอกสาร</th>
-                                      <th className="px-3 py-2">ใบส่งของ / หน่วยงานที่เบิก</th>
-                                      <th className="px-3 py-2">ประเภท</th>
-                                      <th className="px-3 py-2">LOT</th>
-                                      <th className="px-3 py-2 text-right">รับ</th>
-                                      <th className="px-3 py-2 text-right">จ่าย</th>
-                                      <th className="px-3 py-2 text-right">มูลค่า (บาท)</th>
-                                      <th className="px-3 py-2 text-right">คงเหลือ</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-sky-100 bg-white/70">
-                                    {movementsByProduct[row.product_id] == null ? (
-                                      <tr>
-                                        <td colSpan={9} className="px-3 py-4 text-center text-sky-600">กำลังโหลดประวัติรับ-จ่าย...</td>
-                                      </tr>
-                                    ) : movementsByProduct[row.product_id]!.length === 0 ? (
-                                      <tr>
-                                        <td colSpan={9} className="px-3 py-4 text-center text-sky-600">ยังไม่มีประวัติรับ-จ่าย</td>
-                                      </tr>
-                                    ) : (
-                                      movementsByProduct[row.product_id]!.map((movement) => {
-                                        const isReceipt = movement.kind === 'RECEIPT';
-                                        return (
-                                          <tr key={`${movement.kind}-${movement.line_id}`} className="hover:bg-sky-100/60">
-                                            <td className="px-3 py-2 text-sky-900">{formatDate(movement.doc_date)}</td>
-                                            <td className="px-3 py-2 text-sky-900">{movement.doc_no}</td>
-                                            <td className="px-3 py-2 text-sky-900">{movement.reference || '-'}</td>
-                                            <td className="px-3 py-2">
-                                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${isReceipt ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
-                                                {isReceipt ? (movement.receipt_type === 'OPENING_BALANCE' ? 'รับ (ยกมา)' : 'รับ') : 'จ่าย'}
-                                              </span>
-                                            </td>
-                                            <td className="px-3 py-2 text-sky-900">{movement.lot_no}</td>
-                                            <td className="px-3 py-2 text-right text-emerald-700">{isReceipt ? movement.qty.toLocaleString('th-TH') : ''}</td>
-                                            <td className="px-3 py-2 text-right text-rose-700">{isReceipt ? '' : movement.qty.toLocaleString('th-TH')}</td>
-                                            <td className="px-3 py-2 text-right text-sky-900">
-                                              {movement.value.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                            </td>
-                                            <td className="px-3 py-2 text-right font-medium text-sky-900">{movement.balance.toLocaleString('th-TH')}</td>
-                                          </tr>
-                                        );
-                                      })
-                                    )}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </td>
-                          </tr>
-                        ) : null}
-                      </Fragment>
                     );
                   })
                 )}
@@ -1050,6 +924,114 @@ export default function InventoryStockPage() {
             </table>
           </div>
         </section>
+
+        {historyProduct ? (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="max-h-[90vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-semibold text-slate-900">ประวัติรับ-จ่าย</h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    {historyProduct.product_code} - {historyProduct.product_name} ({historyProduct.unit || '-'})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryProduct(null);
+                    setHistoryRows(null);
+                  }}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-slate-300 text-slate-600 hover:bg-slate-100"
+                  aria-label="ปิด"
+                  title="ปิด"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-sky-200 bg-sky-50">
+                <table className="min-w-full text-xs">
+                  <thead className="bg-sky-100 text-left text-sky-700">
+                    <tr>
+                      <th className="px-3 py-2">วันที่</th>
+                      <th className="px-3 py-2">เลขที่เอกสาร</th>
+                      <th className="px-3 py-2">ใบส่งของ</th>
+                      <th className="px-3 py-2">หน่วยงานที่เบิก</th>
+                      <th className="px-3 py-2">ประเภท</th>
+                      <th className="px-3 py-2">LOT</th>
+                      <th className="px-3 py-2 text-right">รับ</th>
+                      <th className="px-3 py-2 text-right">จ่าย</th>
+                      <th className="px-3 py-2 text-right">มูลค่า (บาท)</th>
+                      <th className="px-3 py-2 text-right">คงเหลือ</th>
+                      <th className="px-3 py-2 text-right">จัดการ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-sky-100 bg-white/70">
+                    {historyRows == null ? (
+                      <tr>
+                        <td colSpan={11} className="px-3 py-4 text-center text-sky-600">กำลังโหลดประวัติรับ-จ่าย...</td>
+                      </tr>
+                    ) : historyRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={11} className="px-3 py-4 text-center text-sky-600">ยังไม่มีประวัติรับ-จ่าย</td>
+                      </tr>
+                    ) : (
+                      historyRows.map((movement) => {
+                        const isReceipt = movement.kind === 'RECEIPT';
+                        const lockedReceipt = isReceipt && movement.has_issue_history;
+                        return (
+                          <tr key={`${movement.kind}-${movement.line_id}`} className="hover:bg-sky-100/60">
+                            <td className="whitespace-nowrap px-3 py-2 text-sky-900">{formatDate(movement.doc_date)}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-sky-900">{movement.doc_no}</td>
+                            <td className="px-3 py-2 text-sky-900">
+                              {movement.receipt_type === 'OPENING_BALANCE' ? 'ยอดยกมา' : movement.delivery_note_no || '-'}
+                            </td>
+                            <td className="px-3 py-2 text-sky-900">{movement.department_name || '-'}</td>
+                            <td className="px-3 py-2">
+                              <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium ${isReceipt ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                                {isReceipt ? (movement.receipt_type === 'OPENING_BALANCE' ? 'รับ (ยกมา)' : 'รับ') : 'จ่าย'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-sky-900">{movement.lot_no}</td>
+                            <td className="px-3 py-2 text-right text-emerald-700">{isReceipt ? movement.qty.toLocaleString('th-TH') : ''}</td>
+                            <td className="px-3 py-2 text-right text-rose-700">{isReceipt ? '' : movement.qty.toLocaleString('th-TH')}</td>
+                            <td className="px-3 py-2 text-right text-sky-900">
+                              {movement.value.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </td>
+                            <td className="px-3 py-2 text-right font-medium text-sky-900">{movement.balance.toLocaleString('th-TH')}</td>
+                            <td className="px-3 py-2 text-right">
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => (isReceipt ? openLotEditor(movement, historyProduct) : void handleEditIssueLine(movement, historyProduct))}
+                                  aria-label={`แก้ไข ${movement.doc_no} ${movement.lot_no}`}
+                                  title={lockedReceipt ? 'LOT นี้มีการเบิกจ่ายแล้ว ต้องลบรายการจ่ายก่อนจึงจะแก้ไขได้' : 'แก้ไข'}
+                                  disabled={lockedReceipt || !canEdit}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-sky-300 text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300 disabled:hover:bg-transparent"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void (isReceipt ? handleDeleteLotReceiptItem(movement, historyProduct) : handleDeleteIssueLine(movement, historyProduct))}
+                                  aria-label={`ลบ ${movement.doc_no} ${movement.lot_no}`}
+                                  title={lockedReceipt ? 'LOT นี้มีการเบิกจ่ายแล้ว ต้องลบรายการจ่ายก่อนจึงจะลบได้' : 'ลบ'}
+                                  disabled={lockedReceipt || !canDelete}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-300 text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300 disabled:hover:bg-transparent"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {receiptModalOpen ? (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
