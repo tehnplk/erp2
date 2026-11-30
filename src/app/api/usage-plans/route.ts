@@ -74,14 +74,15 @@ export async function GET(request: NextRequest) {
       whereClauses.push(`COALESCE(up.plan_flag, 'ในแผน') = $${params.length}`);
     }
 
+    // Exact match: the page sends dropdown values, and a substring match on 'ยา' also caught 'วัสดุวิทยาศาสตร์การแพทย์'.
     if (category) {
-      params.push(`%${category}%`);
-      whereClauses.push(`p.category ILIKE $${params.length}`);
+      params.push(category);
+      whereClauses.push(`p.category = $${params.length}`);
     }
 
     if (type) {
-      params.push(`%${type}%`);
-      whereClauses.push(`p.type ILIKE $${params.length}`);
+      params.push(type);
+      whereClauses.push(`p.type = $${params.length}`);
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
