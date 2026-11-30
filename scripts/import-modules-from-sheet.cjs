@@ -2,8 +2,8 @@
 // fields (module 3) from the "data" sheet of each Google Sheet.
 // purchase_plan is a view over usage_plan + product, so module 3 lands in
 // product.purchase_department_id and usage_plan.plan_flag / budget_year.
-// --opening-stock instead receives module 3 จำนวน/มูลค่ายกยอดมา into the inventory
-// as one OPENING_BALANCE receipt, after init.
+// --opening-stock instead receives module 3 จำนวน/มูลค่ายกยอดมา (zero rows included) into
+// the inventory as one OPENING_BALANCE receipt, after init. Rerunning replaces it.
 // Usage: node scripts/import-modules-from-sheet.cjs [--opening-stock] [--write]
 const fs = require('fs');
 const path = require('path');
@@ -96,10 +96,12 @@ async function importOpeningStock() {
       qty: num(r['จำนวนยกยอดมา']) ?? 0,
       value: num(r['มูลค่ายกยอดมา']) ?? 0,
     }))
-    .filter((l) => l.code && l.qty > 0);
+    // zero rows are received too, so the stock page lists them as remaining 0
+    .filter((l) => l.code);
   const sum = (key) => lines.reduce((s, l) => s + l[key], 0);
-  console.log(`opening lines=${lines.length} qty=${sum('qty')} value=${sum('value').toFixed(2)} lot=${OPENING_LOT} date=${OPENING_DATE}`);
-  if (lines.some((l) => l.value < 0)) throw new Error('negative มูลค่ายกยอดมา');
+  console.log(`opening lines=${lines.length} (zero=${lines.filter((l) => l.qty === 0).length}) qty=${sum('qty')} value=${sum('value').toFixed(2)} lot=${OPENING_LOT} date=${OPENING_DATE}`);
+  if (lines.some((l) => l.qty < 0 || l.value < 0)) throw new Error('negative จำนวน/มูลค่ายกยอดมา');
+  if (new Set(lines.map((l) => l.code)).size !== lines.length) throw new Error('duplicate product code in module 3');
 
   const client = new Client({ connectionString: process.env.DATABASE_URL });
   await client.connect();
@@ -117,7 +119,10 @@ async function importOpeningStock() {
     }
 
     await client.query('BEGIN');
-    // receipt_no is unique, so a second run fails here instead of doubling the stock
+    // A rerun replaces the previous opening receipt and its lots. Once a lot has been issued
+    // from, inventory_issue_item's RESTRICT FK makes this fail and the transaction rolls back.
+    await client.query('DELETE FROM public.inventory_stock_lot WHERE lot_no = $1', [OPENING_LOT]);
+    await client.query('DELETE FROM public.inventory_receipt WHERE receipt_no = $1', [OPENING_RECEIPT_NO]);
     const { rows: [receipt] } = await client.query(
       `INSERT INTO public.inventory_receipt (receipt_no, receipt_type, receipt_date, note)
        VALUES ($1, 'OPENING_BALANCE', $2, $3) RETURNING id`,
@@ -128,7 +133,7 @@ async function importOpeningStock() {
       await client.query(
         `INSERT INTO public.inventory_receipt_item (receipt_id, product_id, lot_no, received_qty, total_price, unit_price)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [receipt.id, id, OPENING_LOT, l.qty, l.value, Number((l.value / l.qty).toFixed(4))],
+        [receipt.id, id, OPENING_LOT, l.qty, l.value, l.qty === 0 ? 0 : Number((l.value / l.qty).toFixed(4))],
       );
       await client.query(
         `INSERT INTO public.inventory_stock_lot (product_id, lot_no, qty_on_hand, total_value) VALUES ($1, $2, $3, $4)`,
