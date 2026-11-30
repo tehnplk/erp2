@@ -125,7 +125,7 @@ export async function validateIssueQuota(
 
   const approvedQuotaResult = await query(
     `
-      SELECT up.product_code, COALESCE(SUM(${usagePlanQuotaSql('up')}), 0)::int AS approved_quota
+      SELECT up.product_code, COALESCE(SUM(${usagePlanQuotaSql('up')}), 0)::float8 AS approved_quota
       FROM public.usage_plan up
       WHERE up.requesting_dept_code = $1
         AND up.budget_year = $2

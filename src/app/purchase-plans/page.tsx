@@ -690,10 +690,9 @@ function PurchasePlansPageContent() {
   };
 
   const getRemainingQuota = (row: PurchasePlanRow) => {
-    const approvedQuota = Number(row.approved_quota ?? 0);
-    const inventoryQty = Number(row.inventory_qty ?? 0);
+    const purchaseQty = Number(row.purchase_qty ?? 0);
     const purchasedQty = Number(row.purchased_qty ?? 0);
-    return Math.max(approvedQuota - inventoryQty - purchasedQty, 0);
+    return Math.max(purchaseQty - purchasedQty, 0);
   };
 
   const selectedPlanItems = useMemo(() => {

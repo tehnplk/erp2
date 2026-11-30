@@ -203,8 +203,9 @@ const loadLineProducts = async (query: PurchaseApprovalQuery, details: ApprovalL
   return { products, categoryCode };
 };
 
-// Mirrors the purchase-plans page: a line may not exceed approved_quota - inventory_qty - purchased_qty
-// of its purchase_plan row, keyed by (product_code, budget_year, normalised flag).
+// Mirrors the purchase-plans page: a line may not exceed purchase_qty - purchased_qty of its
+// purchase_plan row, keyed by (product_code, budget_year, normalised flag). purchase_qty already
+// nets out inventory unless module 3 planned it explicitly.
 const assertWithinQuota = async (query: PurchaseApprovalQuery, details: ApprovalLineInput[], budgetYear: number) => {
   const requested = new Map<string, { code: string; budgetYear: number; flag: string; qty: number }>();
   for (const detail of details) {
@@ -217,7 +218,7 @@ const assertWithinQuota = async (query: PurchaseApprovalQuery, details: Approval
   }
 
   const planResult = await query(
-    `SELECT product_code, budget_year, usage_plan_flag, approved_quota, inventory_qty, purchased_qty
+    `SELECT product_code, budget_year, usage_plan_flag, purchase_qty, purchased_qty
      FROM public.purchase_plan
      WHERE product_code = ANY($1::text[])`,
     [Array.from(new Set(Array.from(requested.values(), (line) => line.code)))]
@@ -227,8 +228,8 @@ const assertWithinQuota = async (query: PurchaseApprovalQuery, details: Approval
     const plan = planResult.rows.find(
       (row) => row.product_code === line.code && Number(row.budget_year) === line.budgetYear && row.usage_plan_flag === line.flag
     );
-    if (exceedsQuota(plan?.approved_quota, plan?.inventory_qty, plan?.purchased_qty, line.qty)) {
-      const remaining = remainingQuota(plan?.approved_quota, plan?.inventory_qty, plan?.purchased_qty);
+    if (exceedsQuota(plan?.purchase_qty, 0, plan?.purchased_qty, line.qty)) {
+      const remaining = remainingQuota(plan?.purchase_qty, 0, plan?.purchased_qty);
       throw new PurchaseApprovalError(
         `จำนวนซื้อสินค้า ${line.code} เกินโควต้าที่เหลือ (${line.qty.toLocaleString('en-US')} > ${remaining.toLocaleString('en-US')})`,
         409

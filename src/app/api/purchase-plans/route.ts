@@ -5,7 +5,7 @@ import { cacheGet, cacheSet } from '@/lib/redis';
 import { purchasePlanQuerySchema } from '@/lib/validation/schemas';
 import { validateQuery } from '@/lib/validation/validate';
 
-const PURCHASE_PLAN_CACHE_VERSION = 'v9';
+const PURCHASE_PLAN_CACHE_VERSION = 'v10';
 
 function buildWhereClause(filters: {
   product_name?: string;

@@ -5,6 +5,7 @@ const positiveNumber = z.union([z.string(), z.number()]).transform((val) => Numb
 const positiveInteger = z.union([z.string(), z.number()]).transform((val) => parseInt(String(val), 10)).pipe(z.number().int().min(0));
 const numberInput = z.union([z.string(), z.number()]).transform((val) => val === '' ? 0 : Number(val)).pipe(z.number().min(0));
 const nullableIntInput = z.union([z.string(), z.number(), z.null(), z.undefined()]).transform((val) => val === null || val === undefined || val === '' ? null : parseInt(String(val), 10)).pipe(z.number().int().min(0).nullable());
+const nullableQtyInput = z.union([z.string(), z.number(), z.null(), z.undefined()]).transform((val) => val === null || val === undefined || val === '' ? null : Number(val)).pipe(z.number().min(0).multipleOf(0.01).nullable());
 const nonEmptyString = z.string().min(1, 'This field is required');
 const booleanField = z.coerce.boolean();
 // z.coerce.boolean() turns the query string "false" into true.
@@ -465,10 +466,10 @@ export const purchaseApprovalQuerySchema = z.object({
 // Usage Plan schemas
 export const create_usage_plan_schema = z.object({
   product_code: z.string().nullable().optional(),
-  requested_amount: nullableIntInput.optional(),
+  requested_amount: nullableQtyInput.optional(),
   requesting_dept_code: z.string().trim().max(4).nullable().optional(),
   plan_flag: z.enum(['ในแผน', 'นอกแผน']).optional(),
-  approved_quota: nullableIntInput.optional(),
+  approved_quota: nullableQtyInput.optional(),
   budget_year: z.union([z.string(), z.number(), z.null(), z.undefined()])
     .transform((val) => val === null || val === undefined || val === '' ? null : parseInt(String(val), 10))
     .pipe(z.number().int().nullable())
