@@ -46,6 +46,20 @@ type StockLotDetailRow = {
   has_issue_history: boolean;
 };
 
+type StockMovementRow = {
+  kind: 'RECEIPT' | 'ISSUE';
+  line_id: number;
+  doc_id: number;
+  doc_no: string;
+  doc_date: string;
+  receipt_type: 'OPENING_BALANCE' | 'DELIVERY_NOTE' | null;
+  reference: string | null;
+  lot_no: string;
+  qty: number;
+  value: number;
+  balance: number;
+};
+
 type ReceiptItemEditorState = {
   receipt_item_id: number;
   receipt_id: number;
@@ -156,6 +170,8 @@ export default function InventoryStockPage() {
   const [expandedProductIds, setExpandedProductIds] = useState<number[]>([]);
   const [lotRowsByProduct, setLotRowsByProduct] = useState<Record<number, StockLotDetailRow[]>>({});
   const [lotLoadingByProduct, setLotLoadingByProduct] = useState<Record<number, boolean>>({});
+  // null while loading; a missing key means not fetched yet
+  const [movementsByProduct, setMovementsByProduct] = useState<Record<number, StockMovementRow[] | null>>({});
   const [lotEditor, setLotEditor] = useState<ReceiptItemEditorState | null>(null);
   const [lotEditorSaving, setLotEditorSaving] = useState(false);
   const [lotEditorMessage, setLotEditorMessage] = useState('');
@@ -239,6 +255,22 @@ export default function InventoryStockPage() {
     }
   };
 
+  const fetchMovements = async (productId: number) => {
+    setMovementsByProduct((prev) => ({ ...prev, [productId]: null }));
+    try {
+      const response = await fetch(`/api/inventory/stock/movements?product_id=${productId}`);
+      const payload: ApiResponse<StockMovementRow[]> = await response.json();
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.error || 'โหลดประวัติรับ-จ่ายไม่สำเร็จ');
+      }
+      setMovementsByProduct((prev) => ({ ...prev, [productId]: payload.data || [] }));
+    } catch (error) {
+      console.error(error);
+      setMovementsByProduct((prev) => ({ ...prev, [productId]: [] }));
+      setMessage(error instanceof Error ? error.message : 'โหลดประวัติรับ-จ่ายไม่สำเร็จ');
+    }
+  };
+
   const fetchStockData = async () => {
     setLoading(true);
     setMessage('');
@@ -315,6 +347,7 @@ export default function InventoryStockPage() {
     setExpandedProductIds([]);
     setLotRowsByProduct({});
     setLotLoadingByProduct({});
+    setMovementsByProduct({});
   }, [page, pageSize, search, categoryFilter, typeFilter, lotFilter, stockSortBy, stockSortOrder]);
 
   useEffect(() => {
@@ -449,9 +482,10 @@ export default function InventoryStockPage() {
 
     setExpandedProductIds((prev) => [...prev, productId]);
 
-    if (!lotRowsByProduct[productId] && !lotLoadingByProduct[productId]) {
-      await fetchLotRows(productId);
-    }
+    await Promise.all([
+      !lotRowsByProduct[productId] && !lotLoadingByProduct[productId] ? fetchLotRows(productId) : null,
+      movementsByProduct[productId] === undefined ? fetchMovements(productId) : null,
+    ]);
   };
 
   const openLotEditor = (lotRow: StockLotDetailRow) => {
@@ -479,7 +513,7 @@ export default function InventoryStockPage() {
   const refreshAfterLotMutation = async (productId: number) => {
     await fetchStockData();
     if (expandedProductIds.includes(productId)) {
-      await fetchLotRows(productId);
+      await Promise.all([fetchLotRows(productId), fetchMovements(productId)]);
     }
   };
 
@@ -947,6 +981,60 @@ export default function InventoryStockPage() {
                                           </td>
                                         </tr>
                                       ))
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
+                              <div className="mt-3 rounded-lg border border-sky-200 bg-sky-50">
+                                <div className="border-b border-sky-200 px-3 py-2 text-xs font-medium text-sky-800">
+                                  ประวัติรับ-จ่ายของ {row.product_code}
+                                </div>
+                                <table className="min-w-full text-xs">
+                                  <thead className="bg-sky-100 text-left text-sky-700">
+                                    <tr>
+                                      <th className="px-3 py-2">วันที่</th>
+                                      <th className="px-3 py-2">เลขที่เอกสาร</th>
+                                      <th className="px-3 py-2">ใบส่งของ / หน่วยงานที่เบิก</th>
+                                      <th className="px-3 py-2">ประเภท</th>
+                                      <th className="px-3 py-2">LOT</th>
+                                      <th className="px-3 py-2 text-right">รับ</th>
+                                      <th className="px-3 py-2 text-right">จ่าย</th>
+                                      <th className="px-3 py-2 text-right">มูลค่า (บาท)</th>
+                                      <th className="px-3 py-2 text-right">คงเหลือ</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-sky-100 bg-white/70">
+                                    {movementsByProduct[row.product_id] == null ? (
+                                      <tr>
+                                        <td colSpan={9} className="px-3 py-4 text-center text-sky-600">กำลังโหลดประวัติรับ-จ่าย...</td>
+                                      </tr>
+                                    ) : movementsByProduct[row.product_id]!.length === 0 ? (
+                                      <tr>
+                                        <td colSpan={9} className="px-3 py-4 text-center text-sky-600">ยังไม่มีประวัติรับ-จ่าย</td>
+                                      </tr>
+                                    ) : (
+                                      movementsByProduct[row.product_id]!.map((movement) => {
+                                        const isReceipt = movement.kind === 'RECEIPT';
+                                        return (
+                                          <tr key={`${movement.kind}-${movement.line_id}`} className="hover:bg-sky-100/60">
+                                            <td className="px-3 py-2 text-sky-900">{formatDate(movement.doc_date)}</td>
+                                            <td className="px-3 py-2 text-sky-900">{movement.doc_no}</td>
+                                            <td className="px-3 py-2 text-sky-900">{movement.reference || '-'}</td>
+                                            <td className="px-3 py-2">
+                                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${isReceipt ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                                                {isReceipt ? (movement.receipt_type === 'OPENING_BALANCE' ? 'รับ (ยกมา)' : 'รับ') : 'จ่าย'}
+                                              </span>
+                                            </td>
+                                            <td className="px-3 py-2 text-sky-900">{movement.lot_no}</td>
+                                            <td className="px-3 py-2 text-right text-emerald-700">{isReceipt ? movement.qty.toLocaleString('th-TH') : ''}</td>
+                                            <td className="px-3 py-2 text-right text-rose-700">{isReceipt ? '' : movement.qty.toLocaleString('th-TH')}</td>
+                                            <td className="px-3 py-2 text-right text-sky-900">
+                                              {movement.value.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                            </td>
+                                            <td className="px-3 py-2 text-right font-medium text-sky-900">{movement.balance.toLocaleString('th-TH')}</td>
+                                          </tr>
+                                        );
+                                      })
                                     )}
                                   </tbody>
                                 </table>
