@@ -2,7 +2,9 @@
 // fields (module 3) from the "data" sheet of each Google Sheet.
 // purchase_plan is a view over usage_plan + product, so module 3 lands in
 // product.purchase_department_id and usage_plan.plan_flag / budget_year.
-// Usage: node scripts/import-modules-from-sheet.cjs [--write]
+// --opening-stock instead receives module 3 จำนวน/มูลค่ายกยอดมา into the inventory
+// as one OPENING_BALANCE receipt, after init.
+// Usage: node scripts/import-modules-from-sheet.cjs [--opening-stock] [--write]
 const fs = require('fs');
 const path = require('path');
 const XLSX = require('xlsx');
@@ -14,7 +16,11 @@ const SHEETS = {
   m3: '1xy8XOZeAgmIOdogJeyCbG5NBS46l0QLnhdsN1pDcix0',
 };
 const WRITE = process.argv.includes('--write');
+const OPENING_STOCK = process.argv.includes('--opening-stock');
 const BUDGET_YEAR = 2570;
+const OPENING_LOT = `ยกมา-${BUDGET_YEAR}`;
+const OPENING_RECEIPT_NO = `RCV-OPENING-${BUDGET_YEAR}`;
+const OPENING_DATE = '2026-10-01'; // 1 ต.ค. 2569, first day of fiscal 2570
 
 // Sheet department names that differ from department.name
 const DEPT_ALIAS = {
@@ -82,8 +88,70 @@ const int = (v) => {
 };
 const bool = (v) => !(v === false || /^(false|0|no)$/i.test(String(v).trim()));
 
+async function importOpeningStock() {
+  const m3 = await readDataSheet(SHEETS.m3);
+  const lines = m3
+    .map((r) => ({
+      code: fixCode(text(r['รหัสสินค้า']), text(r['ชื่อสินค้า'])),
+      qty: num(r['จำนวนยกยอดมา']) ?? 0,
+      value: num(r['มูลค่ายกยอดมา']) ?? 0,
+    }))
+    .filter((l) => l.code && l.qty > 0);
+  const sum = (key) => lines.reduce((s, l) => s + l[key], 0);
+  console.log(`opening lines=${lines.length} qty=${sum('qty')} value=${sum('value').toFixed(2)} lot=${OPENING_LOT} date=${OPENING_DATE}`);
+  if (lines.some((l) => l.value < 0)) throw new Error('negative มูลค่ายกยอดมา');
+
+  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  try {
+    const { rows } = await client.query('SELECT id, code FROM public.product WHERE is_active AND code = ANY($1::text[])', [
+      lines.map((l) => l.code),
+    ]);
+    const productId = new Map(rows.map((r) => [r.code, r.id]));
+    const missing = lines.filter((l) => !productId.has(l.code)).map((l) => l.code);
+    if (missing.length) throw new Error(`products not found: ${missing.join(', ')}`);
+
+    if (!WRITE) {
+      console.log('dry run — pass --write to receive the opening stock');
+      return;
+    }
+
+    await client.query('BEGIN');
+    // receipt_no is unique, so a second run fails here instead of doubling the stock
+    const { rows: [receipt] } = await client.query(
+      `INSERT INTO public.inventory_receipt (receipt_no, receipt_type, receipt_date, note)
+       VALUES ($1, 'OPENING_BALANCE', $2, $3) RETURNING id`,
+      [OPENING_RECEIPT_NO, OPENING_DATE, `ยอดยกมา ปีงบ ${BUDGET_YEAR} จากโมดูล 3`],
+    );
+    for (const l of lines) {
+      const id = productId.get(l.code);
+      await client.query(
+        `INSERT INTO public.inventory_receipt_item (receipt_id, product_id, lot_no, received_qty, total_price, unit_price)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [receipt.id, id, OPENING_LOT, l.qty, l.value, Number((l.value / l.qty).toFixed(4))],
+      );
+      await client.query(
+        `INSERT INTO public.inventory_stock_lot (product_id, lot_no, qty_on_hand, total_value) VALUES ($1, $2, $3, $4)`,
+        [id, OPENING_LOT, l.qty, l.value],
+      );
+    }
+    await client.query('COMMIT');
+
+    const { rows: [check] } = await client.query(
+      `SELECT count(*)::int AS products, sum(total_qty)::text AS qty, sum(total_value)::text AS value FROM public.inventory_stock_summary`,
+    );
+    console.log(JSON.stringify(check));
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
 async function main() {
   loadEnvFile();
+  if (OPENING_STOCK) return importOpeningStock();
   const [m1, m2, m3] = await Promise.all([readDataSheet(SHEETS.m1), readDataSheet(SHEETS.m2), readDataSheet(SHEETS.m3)]);
   console.log(`rows: m1=${m1.length} m2=${m2.length} m3=${m3.length}`);
 
@@ -174,7 +242,10 @@ async function main() {
     }
 
     await client.query('BEGIN');
-    // DELETE, not TRUNCATE: inventory tables hold FKs to product (RESTRICT blocks it if they have rows)
+    // init starts with no stock: inventory rows reference product with ON DELETE RESTRICT, so they go first
+    await client.query('DELETE FROM public.inventory_issue');
+    await client.query('DELETE FROM public.inventory_stock_lot');
+    await client.query('DELETE FROM public.inventory_receipt');
     await client.query('DELETE FROM public.usage_plan');
     await client.query('DELETE FROM public.product');
     await client.query('ALTER SEQUENCE public."Survey_id_seq" RESTART');
