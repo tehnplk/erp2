@@ -31,6 +31,8 @@ export default function Navbar() {
   const pathname = usePathname();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  // Separate from isSettingsOpen: the desktop click-outside handler would close it on mousedown, before the link's click lands.
+  const [isMobileSettingsOpen, setIsMobileSettingsOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isRefreshingSession, setIsRefreshingSession] = useState(false);
   const [departmentName, setDepartmentName] = useState('');
@@ -419,7 +421,7 @@ export default function Navbar() {
               </Link>
               {/* ตั้งค่า collapsible - last in mobile menu */}
               <button
-                onClick={() => setIsSettingsOpen(!isSettingsOpen)}
+                onClick={() => setIsMobileSettingsOpen((v) => !v)}
                 className="flex items-center justify-between px-3 py-2 rounded-md text-sm font-medium transition-colors text-blue-100 hover:bg-blue-500 hover:text-white text-left"
               >
                 <span className="flex items-center">
@@ -428,11 +430,11 @@ export default function Navbar() {
                 </span>
                 <ChevronDown
                   className={`h-4 w-4 shrink-0 text-blue-100 transition-transform ${
-                    isSettingsOpen ? 'rotate-180' : ''
+                    isMobileSettingsOpen ? 'rotate-180' : ''
                   }`}
                 />
               </button>
-              {isSettingsOpen && (
+              {isMobileSettingsOpen && (
                 <div className="ml-4 flex flex-col space-y-2">
                   {settingsItems.map((item) => {
                     const Icon = item.icon;
@@ -440,7 +442,7 @@ export default function Navbar() {
                       <Link
                         key={item.href}
                         href={item.href}
-                        onClick={() => { setIsMenuOpen(false); setIsSettingsOpen(false); }}
+                        onClick={() => { setIsMenuOpen(false); setIsMobileSettingsOpen(false); }}
                         className={`flex items-center px-3 py-2 rounded-md text-sm font-medium transition-colors ${
                           (pathname === item.href || pathname.startsWith(`${item.href}/`))
                             ? 'bg-blue-700 text-white'
