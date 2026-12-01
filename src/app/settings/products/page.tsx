@@ -358,8 +358,6 @@ function ProductsPageContent() {
 
   const fetchProducts = async () => {
     try {
-      setLoading(true);
-      
       // Build query string with filters and sorting
       const params = new URLSearchParams();
       
