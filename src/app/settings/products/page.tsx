@@ -72,7 +72,7 @@ interface ProductFormData {
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
 function ProductsPageContent() {
-  const { canCreate, canEdit } = useAllowedActions('/products');
+  const { canCreate, canEdit, canDelete } = useAllowedActions('/products');
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -504,6 +504,35 @@ function ProductsPageContent() {
       allow_out_of_plan: product.allow_out_of_plan ?? true
     });
     setShowForm(true);
+  };
+
+  const handleDelete = async (product: Product) => {
+    if (!canDelete) return;
+    const result = await Swal.fire({
+      title: 'ลบสินค้านี้?',
+      text: `${product.code} - ${product.name} จะถูกลบและกู้คืนไม่ได้`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#d33',
+      cancelButtonColor: '#3085d6',
+      confirmButtonText: 'ลบ',
+      cancelButtonText: 'ยกเลิก'
+    });
+    if (!result.isConfirmed) return;
+
+    try {
+      const response = await fetch(`/api/products/${product.id}`, { method: 'DELETE' });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.error || 'เกิดข้อผิดพลาดในการลบสินค้า');
+      }
+      resetForm();
+      fetchProducts();
+      await Swal.fire({ title: 'ลบแล้ว', icon: 'success', timer: 1200, showConfirmButton: false });
+    } catch (error) {
+      console.error('Error deleting product:', error);
+      await Swal.fire('เกิดข้อผิดพลาด', error instanceof Error ? error.message : 'เกิดข้อผิดพลาดในการลบสินค้า', 'error');
+    }
   };
 
   const resetForm = () => {
@@ -939,6 +968,16 @@ function ProductsPageContent() {
               </div>
 
               <div className="flex flex-col-reverse gap-3 border-t border-gray-100 pt-5 sm:flex-row sm:justify-end">
+                {editingProduct && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(editingProduct)}
+                    disabled={!canDelete}
+                    className="inline-flex items-center justify-center rounded-xl border border-red-300 px-5 py-3 text-sm font-medium text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 sm:mr-auto"
+                  >
+                    ลบสินค้า
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={resetForm}
