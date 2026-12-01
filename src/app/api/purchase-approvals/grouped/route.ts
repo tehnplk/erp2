@@ -207,7 +207,7 @@ export async function GET(request: NextRequest) {
         pp.requesting_dept as usage_plan_dept,
         pp.purchase_qty,
         ROUND(
-          COALESCE(pp.purchase_qty, 0) * COALESCE(
+          COALESCE(pp.purchase_qty, 0)::numeric * COALESCE(
             pad.cal_unit_price,
             CASE
               WHEN COALESCE(pad.approved_quantity, pad.proposed_quantity, 0) > 0
