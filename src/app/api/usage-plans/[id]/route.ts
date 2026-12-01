@@ -4,7 +4,7 @@ import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, update_usage_plan_schema } from '@/lib/validation/schemas';
 import { getConfiguredBudgetYear } from '@/lib/budget-year';
 import { normalizePurchasePlanFlag, usagePlanHasPurchaseApproval, usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
-import { USAGE_PLAN_LIMIT_MESSAGE, claimUsagePlanSequence } from '@/lib/usage-plan';
+import { USAGE_PLAN_LIMIT_MESSAGE, checkProductsAllowPlanFlag, claimUsagePlanSequence } from '@/lib/usage-plan';
 import { forbidOtherDepartment, invalidateUsagePlanCaches, requireUsagePlanActor } from '@/lib/usage-plan-server';
 
 type UsagePlanRecord = {
@@ -105,6 +105,13 @@ export async function PUT(
     if (planFlagChanged && (await usagePlanHasPurchaseApproval(query, numericId))) {
       await client.query('ROLLBACK');
       return NextResponse.json({ error: 'เปลี่ยนในแผน/นอกแผนไม่ได้ เพราะมีเอกสารอนุมัติแล้ว' }, { status: 400 });
+    }
+    if ((planFlagChanged || nextData.product_code !== currentUsagePlan.product_code) && nextData.product_code) {
+      const flagError = await checkProductsAllowPlanFlag(query, [nextData.product_code], nextData.plan_flag);
+      if (flagError) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({ error: flagError }, { status: 400 });
+      }
     }
 
     if (nextData.budget_year === null || nextData.budget_year === undefined) {

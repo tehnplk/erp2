@@ -5,7 +5,8 @@ import { cacheDelByPattern } from '@/lib/redis';
 import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, updateProductSchema } from '@/lib/validation/schemas';
 
-const productSelect = `SELECT id, code, category, name, type, subtype, unit, purchase_department_id, cost_price::float8 AS cost_price, sell_price::float8 AS sell_price, stock_balance, stock_value::float8 AS stock_value, seller_code, image, flag_activate, admin_note, is_active FROM public.product`;
+const productColumns = `id, code, category, name, type, subtype, unit, purchase_department_id, cost_price::float8 AS cost_price, sell_price::float8 AS sell_price, stock_balance, stock_value::float8 AS stock_value, seller_code, image, flag_activate, admin_note, is_active, allow_in_plan, allow_out_of_plan`;
+const productSelect = `SELECT ${productColumns} FROM public.product`;
 
 export async function GET(
   request: NextRequest,
@@ -81,6 +82,8 @@ export async function PUT(
       image: 'image',
       admin_note: 'admin_note',
       is_active: 'is_active',
+      allow_in_plan: 'allow_in_plan',
+      allow_out_of_plan: 'allow_out_of_plan',
     };
 
     const assignments: string[] = [];
@@ -100,7 +103,7 @@ export async function PUT(
 
     values.push(id);
     const result = await pgQuery(
-      `UPDATE public.product SET ${assignments.join(', ')} WHERE id = $${values.length} RETURNING id, code, category, name, type, subtype, unit, purchase_department_id, cost_price::float8 AS cost_price, sell_price::float8 AS sell_price, stock_balance, stock_value::float8 AS stock_value, seller_code, image, flag_activate, admin_note, is_active`,
+      `UPDATE public.product SET ${assignments.join(', ')} WHERE id = $${values.length} RETURNING ${productColumns}`,
       values
     );
 

@@ -261,11 +261,11 @@ function UsagePlansPageContent() {
     }
 
     const timeout_id = window.setTimeout(() => {
-      void fetch_product_options(product_search, editing_usage_plan ? '' : selected_bulk_category);
+      void fetch_product_options(product_search, editing_usage_plan ? '' : selected_bulk_category, form_state.plan_flag);
     }, 200);
 
     return () => window.clearTimeout(timeout_id);
-  }, [product_search, selected_bulk_category, editing_usage_plan]);
+  }, [product_search, selected_bulk_category, editing_usage_plan, form_state.plan_flag]);
 
   useEffect(() => {
     set_active_bulk_product_suggestion_index(-1);
@@ -503,13 +503,14 @@ function UsagePlansPageContent() {
     return <ArrowUpDown className="h-3 w-3 text-blue-600" aria-hidden="true" />;
   };
 
-  const fetch_product_options = async (search: string, category: string) => {
+  const fetch_product_options = async (search: string, category: string, plan_flag: PurchasePlanFlag) => {
     try {
       const params = new URLSearchParams({
         page: '1',
         page_size: '30',
         order_by: 'code',
         sort_order: 'asc',
+        plan_flag,
       });
 
       if (search.trim()) params.set('search', search.trim());

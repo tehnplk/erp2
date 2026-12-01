@@ -5,7 +5,7 @@ import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { usage_plan_query_schema, create_usage_plan_schema } from '@/lib/validation/schemas';
 import { getConfiguredBudgetYear } from '@/lib/budget-year';
 import { normalizePurchasePlanFlag, usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
-import { USAGE_PLAN_LIMIT_MESSAGE, claimUsagePlanSequence } from '@/lib/usage-plan';
+import { USAGE_PLAN_LIMIT_MESSAGE, checkProductsAllowPlanFlag, claimUsagePlanSequence } from '@/lib/usage-plan';
 import { forbidOtherDepartment, invalidateUsagePlanCaches, requireUsagePlanActor } from '@/lib/usage-plan-server';
 
 export async function GET(request: NextRequest) {
@@ -202,6 +202,11 @@ export async function POST(request: NextRequest) {
 
     const forbidden = forbidOtherDepartment(access.actor, requestingDeptCode);
     if (forbidden) return forbidden;
+
+    if (productCode) {
+      const flagError = await checkProductsAllowPlanFlag(pgQuery, [productCode], usagePlanData.plan_flag);
+      if (flagError) return NextResponse.json({ error: flagError }, { status: 400 });
+    }
 
     const client = await pgPool.connect();
     let usagePlan: QueryResult;

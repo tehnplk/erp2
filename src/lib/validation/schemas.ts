@@ -31,7 +31,9 @@ export const createProductSchema = z.object({
   seller_code: z.string().optional(),
   image: z.string().optional(),
   admin_note: z.string().optional(),
-  is_active: booleanField.optional()
+  is_active: booleanField.optional(),
+  allow_in_plan: z.boolean().optional(),
+  allow_out_of_plan: z.boolean().optional()
 });
 
 export const updateProductSchema = createProductSchema.partial().extend({
@@ -46,6 +48,7 @@ export const productQuerySchema = z.object({
   type: z.string().optional(),
   subtype: z.string().optional(),
   include_inactive: queryBoolean.optional(),
+  plan_flag: z.enum(['ในแผน', 'นอกแผน']).optional(),
   order_by: z.enum(['id', 'code', 'name', 'category', 'type', 'subtype', 'cost_price', 'sell_price']).optional(),
   sort_order: z.enum(['asc', 'desc']).optional(),
   ...paginationFields

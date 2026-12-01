@@ -6,8 +6,9 @@ import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { productQuerySchema, createProductSchema } from '@/lib/validation/schemas';
 import { buildNextProductCode, getProductCodePrefixForCategory } from '@/lib/product-code';
 import { runListQuery } from '@/lib/list-query';
+import { productAllowsPlanFlagSql } from '@/lib/usage-plan';
 
-const productColumns = `id, code, category, name, type, subtype, unit, purchase_department_id, cost_price::float8 AS cost_price, sell_price::float8 AS sell_price, stock_balance, stock_value::float8 AS stock_value, seller_code, image, flag_activate, admin_note, is_active`;
+const productColumns = `id, code, category, name, type, subtype, unit, purchase_department_id, cost_price::float8 AS cost_price, sell_price::float8 AS sell_price, stock_balance, stock_value::float8 AS stock_value, seller_code, image, flag_activate, admin_note, is_active, allow_in_plan, allow_out_of_plan`;
 
 export async function GET(request: NextRequest) {
   try {
@@ -18,7 +19,7 @@ export async function GET(request: NextRequest) {
       return queryValidation.error;
     }
 
-    const { code, name, search, category, type, subtype, include_inactive: includeInactive, order_by, sort_order, page = 1, page_size: pageSize = 20 } = queryValidation.data as any;
+    const { code, name, search, category, type, subtype, plan_flag, include_inactive: includeInactive, order_by, sort_order, page = 1, page_size: pageSize = 20 } = queryValidation.data as any;
 
     const whereClauses: string[] = [];
     const params: unknown[] = [];
@@ -47,6 +48,10 @@ export async function GET(request: NextRequest) {
     if (subtype) {
       params.push(subtype);
       whereClauses.push(`subtype = $${params.length}`);
+    }
+
+    if (plan_flag) {
+      whereClauses.push(productAllowsPlanFlagSql('product', plan_flag));
     }
 
     if (!includeInactive) {
@@ -111,9 +116,9 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await pgQuery(
-      `INSERT INTO public.product (code, category, name, type, subtype, unit, purchase_department_id, cost_price, sell_price, stock_balance, stock_value, seller_code, image, admin_note, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-       RETURNING id, code, category, name, type, subtype, unit, purchase_department_id, cost_price::float8 AS cost_price, sell_price::float8 AS sell_price, stock_balance, stock_value::float8 AS stock_value, seller_code, image, flag_activate, admin_note, is_active`,
+      `INSERT INTO public.product (code, category, name, type, subtype, unit, purchase_department_id, cost_price, sell_price, stock_balance, stock_value, seller_code, image, admin_note, is_active, allow_in_plan, allow_out_of_plan)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+       RETURNING ${productColumns}`,
       [
         productCode,
         validation.data.category,
@@ -130,6 +135,8 @@ export async function POST(request: NextRequest) {
         validation.data.image || null,
         validation.data.admin_note || null,
         validation.data.is_active ?? true,
+        validation.data.allow_in_plan ?? true,
+        validation.data.allow_out_of_plan ?? true,
       ]
     );
 

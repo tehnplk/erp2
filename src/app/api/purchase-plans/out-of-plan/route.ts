@@ -55,6 +55,7 @@ export async function GET(request: NextRequest) {
        FROM public.product p
        LEFT JOIN public.department d ON d.id = p.purchase_department_id
        WHERE p.is_active = true
+         AND p.allow_out_of_plan = true
          AND p.category = $1
          AND d.department_code = $2
          AND (p.code ILIKE $3 OR p.name ILIKE $3)
@@ -107,9 +108,11 @@ export async function POST(request: NextRequest) {
     const productResult = await pgQuery<{
       category: string | null;
       purchase_department_code: string | null;
+      allow_out_of_plan: boolean;
     }>(
       `SELECT
          p.category,
+         p.allow_out_of_plan,
          d.department_code AS purchase_department_code
        FROM public.product p
        LEFT JOIN public.department d ON d.id = p.purchase_department_id
@@ -122,6 +125,9 @@ export async function POST(request: NextRequest) {
     const product = productResult.rows[0];
     if (!product) {
       return apiError('ไม่พบสินค้าในระบบ', 404);
+    }
+    if (!product.allow_out_of_plan) {
+      return apiError(`สินค้า ${productCode} เลือกเป็นนอกแผนไม่ได้`, 400);
     }
     if ((product.category || '') !== category) {
       return apiError('หมวดสินค้าที่เลือกไม่ตรงกับสินค้า', 400);

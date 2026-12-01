@@ -1,6 +1,28 @@
-import type { PurchasePlanQuery } from './purchase-plan';
+import { normalizePurchasePlanFlag, type PurchasePlanQuery } from './purchase-plan';
 
 export const USAGE_PLAN_LIMIT_MESSAGE = 'ในปีงบประมาณนี้ แผนกนี้ ขอใช้สินค้านี้ ครบ 2 ครั้งแล้ว';
+
+// product.allow_in_plan / allow_out_of_plan, as a SQL condition for the given plan flag.
+export const productAllowsPlanFlagSql = (productAlias: string, flag: string | null | undefined) =>
+  normalizePurchasePlanFlag(flag) === 'นอกแผน' ? `${productAlias}.allow_out_of_plan` : `${productAlias}.allow_in_plan`;
+
+// Returns an error message naming the products that may not be planned under this flag, or null when all may.
+export async function checkProductsAllowPlanFlag(
+  query: PurchasePlanQuery,
+  productCodes: string[],
+  flag: string | null | undefined
+): Promise<string | null> {
+  const { rows } = await query(
+    `SELECT p.code
+     FROM public.product p
+     WHERE p.code = ANY($1::text[])
+       AND NOT ${productAllowsPlanFlagSql('p', flag)}
+     ORDER BY p.code`,
+    [productCodes]
+  );
+  if (rows.length === 0) return null;
+  return `สินค้า ${rows.map((row) => row.code).join(', ')} เลือกเป็น${normalizePurchasePlanFlag(flag)}ไม่ได้`;
+}
 
 const SEQUENCE_SLOTS = [1, 2];
 

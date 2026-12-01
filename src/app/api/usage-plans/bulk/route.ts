@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pgPool, pgQuery } from '@/lib/pg';
 import { normalizePurchasePlanFlag, usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
-import { USAGE_PLAN_LIMIT_MESSAGE, claimUsagePlanSequence } from '@/lib/usage-plan';
+import { USAGE_PLAN_LIMIT_MESSAGE, checkProductsAllowPlanFlag, claimUsagePlanSequence } from '@/lib/usage-plan';
 import { forbidOtherDepartment, invalidateUsagePlanCaches, requireUsagePlanActor } from '@/lib/usage-plan-server';
 
 type BulkUsagePlanItem = {
@@ -71,6 +71,12 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const plan_flag = normalizePurchasePlanFlag(body.plan_flag);
+    const flag_error = await checkProductsAllowPlanFlag(pgQuery, items.map((item) => item.product_code), plan_flag);
+    if (flag_error) {
+      return NextResponse.json({ error: flag_error }, { status: 400 });
+    }
+
     const created_ids: number[] = [];
     const client = await pgPool.connect();
     const query = (text: string, values?: unknown[]) => client.query(text, values);
@@ -105,7 +111,7 @@ export async function POST(request: NextRequest) {
             item.product_code,
             item.requested_amount,
             requesting_dept_code,
-            normalizePurchasePlanFlag(body.plan_flag),
+            plan_flag,
             item.requested_amount,
             budget_year,
             sequence_no,

@@ -28,6 +28,8 @@ type Product = {
   flag_activate?: boolean;
   admin_note?: string | null;
   is_active?: boolean;
+  allow_in_plan?: boolean;
+  allow_out_of_plan?: boolean;
 };
 
 interface CategoryOption {
@@ -63,6 +65,9 @@ interface ProductFormData {
   image?: string;
   admin_note?: string;
   is_active: boolean;
+  // Only the modal sends these; the inline row editor leaves them out so it never overwrites them.
+  allow_in_plan?: boolean;
+  allow_out_of_plan?: boolean;
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
@@ -97,9 +102,11 @@ function ProductsPageContent() {
     seller_code: '',
     image: '',
     admin_note: '',
-    is_active: true
+    is_active: true,
+    allow_in_plan: true,
+    allow_out_of_plan: true
   });
-  
+
   // Validation state
   const [errors, setErrors] = useState<Record<string, string>>({});
   
@@ -460,7 +467,11 @@ function ProductsPageContent() {
     if (!formData.unit.trim()) {
       newErrors.unit = 'กรุณาระบุหน่วย';
     }
-    
+
+    if (!formData.allow_in_plan && !formData.allow_out_of_plan) {
+      newErrors.plan_flag = 'ต้องเลือกได้อย่างน้อย 1 แบบ';
+    }
+
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
       return;
@@ -509,7 +520,9 @@ function ProductsPageContent() {
       seller_code: product.seller_code || '',
       image: product.image || '',
       admin_note: product.admin_note || '',
-      is_active: product.is_active ?? true
+      is_active: product.is_active ?? true,
+      allow_in_plan: product.allow_in_plan ?? true,
+      allow_out_of_plan: product.allow_out_of_plan ?? true
     });
     setShowForm(true);
   };
@@ -578,7 +591,9 @@ function ProductsPageContent() {
       seller_code: '',
       image: '',
       admin_note: '',
-      is_active: true
+      is_active: true,
+      allow_in_plan: true,
+      allow_out_of_plan: true
     });
     setErrors({});
     setShowForm(false);
@@ -1048,6 +1063,30 @@ function ProductsPageContent() {
                         />
                         <span>เปิดใช้งาน</span>
                       </label>
+                      <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700">
+                        <div className="mb-2 font-medium">เลือกในหน้าแผนการใช้ได้เป็น</div>
+                        <div className="flex flex-wrap gap-x-6 gap-y-2">
+                          <label className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={formData.allow_in_plan ?? true}
+                              onChange={(e) => setFormData((prev) => ({ ...prev, allow_in_plan: e.target.checked }))}
+                              className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                            />
+                            <span>ในแผน</span>
+                          </label>
+                          <label className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={formData.allow_out_of_plan ?? true}
+                              onChange={(e) => setFormData((prev) => ({ ...prev, allow_out_of_plan: e.target.checked }))}
+                              className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                            />
+                            <span>นอกแผน</span>
+                          </label>
+                        </div>
+                        {errors.plan_flag && <p className="mt-2 text-xs text-red-600">{errors.plan_flag}</p>}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1486,6 +1525,9 @@ function ProductsPageContent() {
               <th className="px-3 py-3 text-left text-[10px] font-medium text-gray-500 uppercase tracking-wider w-24">
                 สถานะ
               </th>
+              <th className="px-3 py-3 text-left text-[10px] font-medium text-gray-500 uppercase tracking-wider w-28">
+                ใน/นอกแผน
+              </th>
               <th className="px-3 py-3 text-left text-[10px] font-medium text-gray-500 uppercase tracking-wider w-52">
                 หน่วยงานจัดซื้อ
               </th>
@@ -1626,6 +1668,16 @@ function ProductsPageContent() {
                       )}
                     </span>
                   )}
+                </td>
+                <td className="px-3 py-4 whitespace-nowrap w-28">
+                  <div className="flex flex-col items-start gap-1">
+                    {product.allow_in_plan !== false && (
+                      <span className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-700">ในแผน</span>
+                    )}
+                    {product.allow_out_of_plan !== false && (
+                      <span className="inline-flex rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-medium text-red-700">นอกแผน</span>
+                    )}
+                  </div>
                 </td>
                 <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-600 w-52">
                   {editingId === product.id ? (
