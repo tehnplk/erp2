@@ -8,6 +8,7 @@ import { ArrowUpDown } from 'lucide-react';
 import { useSysSetting } from '@/hooks/use-sys-setting';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { canActOnAnyDepartment } from '@/lib/access-control';
+import { normalizePurchasePlanFlag, type PurchasePlanFlag } from '@/lib/purchase-plan';
 
 type UsagePlanRow = {
   id: number;
@@ -35,6 +36,7 @@ type FormState = {
   approved_quota: string;
   budget_year: string;
   sequence_no: string;
+  plan_flag: PurchasePlanFlag;
 };
 
 type ProductOption = {
@@ -72,6 +74,7 @@ const default_form_state = (budgetYear = ''): FormState => ({
   approved_quota: '',
   budget_year: budgetYear,
   sequence_no: '1',
+  plan_flag: 'ในแผน',
 });
 
 function UsagePlansPageContent() {
@@ -687,6 +690,31 @@ function UsagePlansPageContent() {
     }
   };
 
+  const save_plan_flag = async (row: UsagePlanRow, plan_flag: PurchasePlanFlag) => {
+    if (!canEdit || normalizePurchasePlanFlag(row.plan_flag) === plan_flag) return;
+
+    try {
+      set_saving(true);
+      const response = await fetch(`/api/usage-plans/${row.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan_flag }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || 'บันทึกข้อมูลไม่สำเร็จ');
+
+      set_usage_plans((prev) => prev.map((item) => (item.id === row.id ? { ...item, ...data } : item)));
+    } catch (error) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกไม่สำเร็จ',
+        text: error instanceof Error ? error.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      set_saving(false);
+    }
+  };
+
   const move_edit_focus = (row_id: number, field: EditableField, direction: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown') => {
     const row_index = usage_plans.findIndex((item) => item.id === row_id);
     if (row_index < 0) return;
@@ -774,6 +802,7 @@ function UsagePlansPageContent() {
       approved_quota: row.approved_quota != null ? String(row.approved_quota) : '',
       budget_year: row.budget_year != null ? String(row.budget_year) : (effective_budget_year ? String(effective_budget_year) : ''),
       sequence_no: row.sequence_no != null ? String(row.sequence_no) : '1',
+      plan_flag: normalizePurchasePlanFlag(row.plan_flag),
     });
     set_form_errors({});
     set_product_search(row.product_code || '');
@@ -856,6 +885,7 @@ function UsagePlansPageContent() {
       const payload = {
         requesting_dept_code: form_state.requesting_dept_code.trim(),
         budget_year,
+        plan_flag: form_state.plan_flag,
         items: bulk_items.map((item) => ({
           product_code: item.product_code.trim(),
           requested_amount: Number(item.requested_amount),
@@ -911,6 +941,7 @@ function UsagePlansPageContent() {
       approved_quota: Number(form_state.approved_quota),
       budget_year: Number(form_state.budget_year),
       sequence_no: Number(form_state.sequence_no),
+      plan_flag: form_state.plan_flag,
     };
 
     try {
@@ -1103,15 +1134,33 @@ function UsagePlansPageContent() {
                       </td>
                       <td className="pl-2 py-2 text-xs text-gray-700 align-top">{row.requesting_dept || '-'}</td>
                       <td className="px-3 py-2 text-xs align-top">
-                        <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            row.plan_flag === 'นอกแผน'
-                              ? 'bg-red-100 text-red-700'
-                              : 'bg-emerald-100 text-emerald-700'
-                          }`}
-                        >
-                          {row.plan_flag === 'นอกแผน' ? 'นอกแผน' : 'ในแผน'}
-                        </span>
+                        {canEdit && !row.has_purchase_approval ? (
+                          <select
+                            value={normalizePurchasePlanFlag(row.plan_flag)}
+                            disabled={saving}
+                            onChange={(event) => void save_plan_flag(row, normalizePurchasePlanFlag(event.target.value))}
+                            aria-label={`ในแผน/นอกแผน ${row.product_code || ''}`}
+                            className={`cursor-pointer rounded-full border-0 px-2 py-0.5 text-[11px] font-medium ${
+                              row.plan_flag === 'นอกแผน'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            <option value="ในแผน">ในแผน</option>
+                            <option value="นอกแผน">นอกแผน</option>
+                          </select>
+                        ) : (
+                          <span
+                            className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              row.plan_flag === 'นอกแผน'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                            title={row.has_purchase_approval ? 'เปลี่ยนไม่ได้เพราะมีเอกสารอนุมัติแล้ว' : undefined}
+                          >
+                            {row.plan_flag === 'นอกแผน' ? 'นอกแผน' : 'ในแผน'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-xs text-gray-700 align-top">{row.unit || '-'}</td>
                       <td
@@ -1246,7 +1295,7 @@ function UsagePlansPageContent() {
                 </div>
 
                 <div>
-                  <div className={`grid grid-cols-1 gap-4 ${!editing_usage_plan ? 'md:grid-cols-2' : ''}`}>
+                  <div className={`grid grid-cols-1 gap-4 ${!editing_usage_plan ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
                     <div>
                       <label className="mb-1 block text-sm font-medium text-gray-700">ปีงบ</label>
                       <input
@@ -1285,6 +1334,18 @@ function UsagePlansPageContent() {
                         {form_errors.category && <p className="mt-1 text-xs text-red-600">{form_errors.category}</p>}
                       </div>
                     ) : null}
+
+                    <div>
+                      <label className="mb-1 block text-sm font-medium text-gray-700">ในแผน / นอกแผน</label>
+                      <select
+                        value={form_state.plan_flag}
+                        onChange={(event) => set_form_state((prev) => ({ ...prev, plan_flag: normalizePurchasePlanFlag(event.target.value) }))}
+                        className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                      >
+                        <option value="ในแผน">ในแผน</option>
+                        <option value="นอกแผน">นอกแผน</option>
+                      </select>
+                    </div>
                   </div>
                 </div>
 

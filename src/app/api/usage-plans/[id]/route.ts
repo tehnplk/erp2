@@ -3,7 +3,7 @@ import { pgPool, pgQuery } from '@/lib/pg';
 import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, update_usage_plan_schema } from '@/lib/validation/schemas';
 import { getConfiguredBudgetYear } from '@/lib/budget-year';
-import { usagePlanHasPurchaseApproval, usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
+import { normalizePurchasePlanFlag, usagePlanHasPurchaseApproval, usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
 import { USAGE_PLAN_LIMIT_MESSAGE, claimUsagePlanSequence } from '@/lib/usage-plan';
 import { forbidOtherDepartment, invalidateUsagePlanCaches, requireUsagePlanActor } from '@/lib/usage-plan-server';
 
@@ -92,6 +92,16 @@ export async function PUT(
     if (forbidden) {
       await client.query('ROLLBACK');
       return forbidden;
+    }
+
+    // The approval document is matched by plan_flag, so flipping it would orphan the approval.
+    if (
+      'plan_flag' in validatedPayload &&
+      normalizePurchasePlanFlag(nextData.plan_flag) !== normalizePurchasePlanFlag(currentUsagePlan.plan_flag) &&
+      (await usagePlanHasPurchaseApproval(query, numericId))
+    ) {
+      await client.query('ROLLBACK');
+      return NextResponse.json({ error: 'เปลี่ยนในแผน/นอกแผนไม่ได้ เพราะมีเอกสารอนุมัติแล้ว' }, { status: 400 });
     }
 
     if (nextData.budget_year === null || nextData.budget_year === undefined) {

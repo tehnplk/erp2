@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pgPool, pgQuery } from '@/lib/pg';
-import { usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
+import { normalizePurchasePlanFlag, usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
 import { USAGE_PLAN_LIMIT_MESSAGE, claimUsagePlanSequence } from '@/lib/usage-plan';
 import { forbidOtherDepartment, invalidateUsagePlanCaches, requireUsagePlanActor } from '@/lib/usage-plan-server';
 
@@ -17,6 +17,7 @@ export async function POST(request: NextRequest) {
     const body = (await request.json().catch(() => null)) as {
       requesting_dept_code?: string;
       budget_year?: number | string;
+      plan_flag?: string;
       items?: Array<{
         product_code?: string;
         requested_amount?: number | string;
@@ -104,7 +105,7 @@ export async function POST(request: NextRequest) {
             item.product_code,
             item.requested_amount,
             requesting_dept_code,
-            'ในแผน',
+            normalizePurchasePlanFlag(body.plan_flag),
             item.requested_amount,
             budget_year,
             sequence_no,
