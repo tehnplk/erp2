@@ -3,7 +3,7 @@
 import { Suspense, useState, useEffect, useMemo } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Swal from 'sweetalert2';
-import { Check, X, Pencil, Trash2, ChevronUp, ChevronDown, FilePenLine, ArrowUpDown } from 'lucide-react';
+import { Check, X, ChevronUp, ChevronDown, FilePenLine, ArrowUpDown } from 'lucide-react';
 import { formatBaht } from '@/lib/format-baht';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { useGridState, writeGridParams } from '@/hooks/use-grid-state';
@@ -65,15 +65,14 @@ interface ProductFormData {
   image?: string;
   admin_note?: string;
   is_active: boolean;
-  // Only the modal sends these; the inline row editor leaves them out so it never overwrites them.
-  allow_in_plan?: boolean;
-  allow_out_of_plan?: boolean;
+  allow_in_plan: boolean;
+  allow_out_of_plan: boolean;
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
 function ProductsPageContent() {
-  const { canCreate, canEdit, canDelete } = useAllowedActions('/products');
+  const { canCreate, canEdit } = useAllowedActions('/products');
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -142,26 +141,6 @@ function ProductsPageContent() {
     message: '',
     type: 'success',
     visible: false
-  });
-
-  // Inline editing state
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editData, setEditData] = useState<ProductFormData>({
-    code: '',
-    category: '',
-    name: '',
-    type: '',
-    subtype: '',
-    unit: '',
-    purchase_department_id: undefined,
-    cost_price: undefined,
-    sell_price: undefined,
-    stock_balance: undefined,
-    stock_value: undefined,
-    seller_code: '',
-    image: '',
-    admin_note: '',
-    is_active: true
   });
 
   // Bulk add state
@@ -444,7 +423,7 @@ function ProductsPageContent() {
     // Validate required fields
     const newErrors: Record<string, string> = {};
     
-    if (editingProduct && !formData.code.trim()) {
+    if (!formData.code.trim()) {
       newErrors.code = 'กรุณาระบุรหัสสินค้า';
     }
     
@@ -527,53 +506,6 @@ function ProductsPageContent() {
     setShowForm(true);
   };
 
-  const handleDelete = async (id: number) => {
-    if (!canDelete) return;
-    const result = await Swal.fire({
-      title: 'คุณแน่ใจหรือไม่?',
-      text: 'คุณจะไม่สามารถกู้คืนสินค้านี้ได้!',
-      icon: 'warning',
-      showCancelButton: true,
-      confirmButtonColor: '#d33',
-      cancelButtonColor: '#3085d6',
-      confirmButtonText: 'ใช่, ลบเลย!',
-      cancelButtonText: 'ยกเลิก'
-    });
-
-    if (result.isConfirmed) {
-      try {
-        const response = await fetch(`/api/products/${id}`, {
-          method: 'DELETE',
-        });
-
-        if (response.ok) {
-          await Swal.fire({
-            title: 'ลบแล้ว!',
-            text: 'สินค้าของคุณถูกลบแล้ว',
-            icon: 'success',
-            confirmButtonColor: '#3085d6'
-          });
-          fetchProducts();
-        } else {
-          await Swal.fire({
-            title: 'เกิดข้อผิดพลาด!',
-            text: 'เกิดข้อผิดพลาดในการลบสินค้า',
-            icon: 'error',
-            confirmButtonColor: '#3085d6'
-          });
-        }
-      } catch (error) {
-        console.error('Error deleting product:', error);
-        await Swal.fire({
-          title: 'เกิดข้อผิดพลาด!',
-          text: 'เกิดข้อผิดพลาดในการลบสินค้า',
-          icon: 'error',
-          confirmButtonColor: '#3085d6'
-        });
-      }
-    }
-  };
-
   const resetForm = () => {
     setEditingProduct(null);
     setFormData({
@@ -602,91 +534,6 @@ function ProductsPageContent() {
   const modalInputClassName = 'mt-2 block w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 shadow-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100';
   const modalErrorInputClassName = 'border-red-500 focus:border-red-500 focus:ring-red-100';
   const modalCardClassName = 'rounded-2xl border border-gray-100 bg-gray-50/80 p-4';
-
-  // Inline editing functions
-  const startInlineEdit = (product: Product) => {
-    if (!canEdit) return;
-    setEditingId(product.id);
-    setEditData({
-      code: product.code,
-      category: product.category,
-      name: product.name,
-      type: product.type || '',
-      subtype: product.subtype || '',
-      unit: product.unit || '',
-      purchase_department_id: product.purchase_department_id ?? undefined,
-      cost_price: product.cost_price ? Number(product.cost_price) : undefined,
-      sell_price: product.sell_price ? Number(product.sell_price) : undefined,
-      stock_balance: product.stock_balance || undefined,
-      stock_value: product.stock_value ? Number(product.stock_value) : undefined,
-      seller_code: product.seller_code || '',
-      image: product.image || '',
-      admin_note: product.admin_note || '',
-      is_active: product.is_active ?? true
-    });
-  };
-
-  const saveInlineEdit = async (id: number) => {
-    if (!canEdit) return;
-    try {
-      const response = await fetch(`/api/products/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editData)
-      });
-
-      if (response.ok) {
-        setEditingId(null);
-        setEditData({
-          code: '', category: '', name: '', type: '', subtype: '', unit: '', purchase_department_id: undefined,
-          cost_price: undefined, sell_price: undefined, stock_balance: undefined,
-          stock_value: undefined, seller_code: '', image: '', admin_note: '', is_active: true
-        });
-        fetchProducts();
-
-        setToast({
-          message: 'บันทึกข้อมูลสำเร็จ!',
-          type: 'success',
-          visible: true
-        });
-
-        setTimeout(() => {
-          setToast({ ...toast, visible: false });
-        }, 3000);
-      } else {
-        setToast({
-          message: 'เกิดข้อผิดพลาดในการบันทึกข้อมูล',
-          type: 'error',
-          visible: true
-        });
-
-        setTimeout(() => {
-          setToast({ ...toast, visible: false });
-        }, 3000);
-      }
-    } catch (error) {
-      console.error('Error updating product:', error);
-
-      setToast({
-        message: 'เกิดข้อผิดพลาดในการบันทึกข้อมูล',
-        type: 'error',
-        visible: true
-      });
-
-      setTimeout(() => {
-        setToast({ ...toast, visible: false });
-      }, 3000);
-    }
-  };
-
-  const cancelInlineEdit = () => {
-    setEditingId(null);
-    setEditData({
-      code: '', category: '', name: '', type: '', subtype: '', unit: '', purchase_department_id: undefined,
-      cost_price: undefined, sell_price: undefined, stock_balance: undefined,
-      stock_value: undefined, seller_code: '', image: '', admin_note: '', is_active: true
-    });
-  };
 
   // Save bulk products
   const saveBulkProducts = async () => {
@@ -872,10 +719,9 @@ function ProductsPageContent() {
                           name="code"
                           value={formData.code}
                           onChange={handleInputChange}
-                          required={Boolean(editingProduct)}
-                          placeholder={editingProduct ? undefined : 'อัตโนมัติ'}
-                          disabled={!editingProduct}
-                          className={`${modalInputClassName} ${!editingProduct ? 'cursor-not-allowed bg-gray-100 text-gray-500' : ''} ${errors.code ? modalErrorInputClassName : ''}`}
+                          required
+                          placeholder="เช่น P140-000001"
+                          className={`${modalInputClassName} ${errors.code ? modalErrorInputClassName : ''}`}
                         />
                         {errors.code && <p className="mt-1 text-sm text-red-600">{errors.code}</p>}
                       </div>
@@ -1540,134 +1386,35 @@ function ProductsPageContent() {
             {(products || []).map((product) => (
               <tr key={product.id}>
                 <td className="px-3 py-4 whitespace-nowrap text-sm font-medium text-gray-900 w-28">
-                  {editingId === product.id ? (
-                    <input
-                      type="text"
-                      value={editData.code}
-                      onChange={(e) => setEditData((prev) => ({ ...prev, code: e.target.value }))}
-                      className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
-                    />
-                  ) : (
-                    product.code
-                  )}
+                  {product.code}
                 </td>
                 <td className="px-3 py-4 text-sm text-gray-900 break-words min-w-[280px]">
-                  {editingId === product.id ? (
-                    <div className="space-y-2">
-                      <input
-                        type="text"
-                        value={editData.name}
-                        onChange={(e) => setEditData((prev) => ({ ...prev, name: e.target.value }))}
-                        className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
-                      />
-                      <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                        <select
-                          value={editData.category}
-                          onChange={(e) => setEditData((prev) => ({ ...prev, category: e.target.value, type: '', subtype: '' }))}
-                          className="w-full rounded border border-gray-300 px-2 py-1 text-[11px]"
-                        >
-                          <option value="">เลือกหมวดหมู่</option>
-                          {categories.map((category) => (
-                            <option key={category} value={category}>{category}</option>
-                          ))}
-                        </select>
-                        <select
-                          value={editData.type}
-                          onChange={(e) => setEditData((prev) => ({ ...prev, type: e.target.value, subtype: '' }))}
-                          className="w-full rounded border border-gray-300 px-2 py-1 text-[11px]"
-                        >
-                          <option value="">เลือกประเภท</option>
-                          {Array.from(new Set(categoryOptions.filter((option) => option.category === editData.category).map((option) => option.type).filter(Boolean))).map((type) => (
-                            <option key={type} value={type}>{type}</option>
-                          ))}
-                        </select>
-                        <select
-                          value={editData.subtype}
-                          onChange={(e) => setEditData((prev) => ({ ...prev, subtype: e.target.value }))}
-                          className="w-full rounded border border-gray-300 px-2 py-1 text-[11px]"
-                        >
-                          <option value="">เลือกชนิดย่อย</option>
-                          {Array.from(new Set(categoryOptions.filter((option) => {
-                            const categoryMatched = editData.category ? option.category === editData.category : true;
-                            return categoryMatched && option.type === editData.type;
-                          }).map((option) => option.subtype).filter(Boolean))).map((subtype) => (
-                            <option key={subtype} value={subtype || ''}>{subtype}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="font-medium text-gray-900 break-words">{product.name}</div>
-                      <div className="mt-1 text-[11px] text-emerald-600/80">
-                        {[product.category || '-', product.type || '-', product.subtype || '-']
-                          .filter((value, index, arr) => !(value === '-' && arr.every(v => v === '-')))
-                          .join(' · ')}
-                      </div>
-                    </>
-                  )}
+                  <div className="font-medium text-gray-900 break-words">{product.name}</div>
+                  <div className="mt-1 text-[11px] text-emerald-600/80">
+                    {[product.category || '-', product.type || '-', product.subtype || '-']
+                      .filter((value, index, arr) => !(value === '-' && arr.every(v => v === '-')))
+                      .join(' · ')}
+                  </div>
                 </td>
                 <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-600 w-24">
-                  {editingId === product.id ? (
-                    <input
-                      list="product-units"
-                      type="text"
-                      value={editData.unit}
-                      onChange={(e) => setEditData((prev) => ({ ...prev, unit: e.target.value }))}
-                      className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
-                    />
-                  ) : (
-                    product.unit || '-'
-                  )}
+                  {product.unit || '-'}
                 </td>
                 <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-600 w-28">
-                  {editingId === product.id ? (
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={editData.cost_price ?? ''}
-                      onChange={(e) => setEditData((prev) => ({ ...prev, cost_price: e.target.value ? parseFloat(e.target.value) : undefined }))}
-                      className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
-                    />
-                  ) : (
-                    product.cost_price ? formatBaht(product.cost_price) : '-'
-                  )}
+                  {product.cost_price ? formatBaht(product.cost_price) : '-'}
                 </td>
                 <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-600 w-28">
-                  {editingId === product.id ? (
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={editData.sell_price ?? ''}
-                      onChange={(e) => setEditData((prev) => ({ ...prev, sell_price: e.target.value ? parseFloat(e.target.value) : undefined }))}
-                      className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
-                    />
-                  ) : (
-                    product.sell_price ? formatBaht(product.sell_price) : '-'
-                  )}
+                  {product.sell_price ? formatBaht(product.sell_price) : '-'}
                 </td>
                 <td className="px-3 py-4 whitespace-nowrap w-24">
-                  {editingId === product.id ? (
-                    <label className="inline-flex items-center gap-2 text-xs text-gray-700">
-                      <input
-                        type="checkbox"
-                        checked={editData.is_active}
-                        onChange={(e) => setEditData((prev) => ({ ...prev, is_active: e.target.checked }))}
-                        className="h-4 w-4 rounded border-gray-300"
-                      />
-                      {editData.is_active ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}
-                    </label>
-                  ) : (
-                    <span className={`px-2 inline-flex text-[10px] leading-4 font-semibold rounded-full ${
-                      product.is_active ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
-                    }`}>
-                      {product.is_active ? (
-                        <Check className="h-4 w-4" />
-                      ) : (
-                        <X className="h-4 w-4" />
-                      )}
-                    </span>
-                  )}
+                  <span className={`px-2 inline-flex text-[10px] leading-4 font-semibold rounded-full ${
+                    product.is_active ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                  }`}>
+                    {product.is_active ? (
+                      <Check className="h-4 w-4" />
+                    ) : (
+                      <X className="h-4 w-4" />
+                    )}
+                  </span>
                 </td>
                 <td className="px-3 py-4 whitespace-nowrap w-28">
                   <div className="flex flex-col items-start gap-1">
@@ -1680,70 +1427,17 @@ function ProductsPageContent() {
                   </div>
                 </td>
                 <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-600 w-52">
-                  {editingId === product.id ? (
-                    <select
-                      value={editData.purchase_department_id ?? ''}
-                      onChange={(e) => setEditData((prev) => ({ ...prev, purchase_department_id: e.target.value ? parseInt(e.target.value, 10) : undefined }))}
-                      className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
-                    >
-                      <option value="">เลือกหน่วยงานจัดซื้อ</option>
-                      {departmentOptions.map((department) => (
-                        <option key={department.id} value={department.id}>
-                          {department.department_code ? `${department.department_code} - ` : ''}{department.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    getDepartmentLabel(product.purchase_department_id)
-                  )}
+                  {getDepartmentLabel(product.purchase_department_id)}
                 </td>
                 <td className="px-3 py-4 whitespace-nowrap text-xs font-medium w-40">
-                  {editingId === product.id ? (
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => saveInlineEdit(product.id)}
-                        disabled={!canEdit}
-                        className="text-green-600 hover:text-green-800 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                        title="บันทึก"
-                      >
-                        <Check className="h-5 w-5" />
-                      </button>
-                      <button
-                        onClick={cancelInlineEdit}
-                        className="text-gray-600 hover:text-gray-800 cursor-pointer"
-                        title="ยกเลิก"
-                      >
-                        <X className="h-5 w-5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => startInlineEdit(product)}
-                        disabled={!canEdit}
-                        className="text-indigo-600 hover:text-indigo-900 mr-2 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                        title="แก้ไขในตาราง"
-                      >
-                        <Pencil className="h-5 w-5" />
-                      </button>
-                      <button
-                        onClick={() => handleEdit(product)}
-                        disabled={!canEdit}
-                        className="text-sky-600 hover:text-sky-900 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                        title="แก้ไขแบบฟอร์ม"
-                      >
-                        <FilePenLine className="h-5 w-5" />
-                      </button>
-                      <button
-                        onClick={() => handleDelete(product.id)}
-                        disabled={!canDelete}
-                        className="text-red-600 hover:text-red-900 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                        title="ลบ"
-                      >
-                        <Trash2 className="h-5 w-5" />
-                      </button>
-                    </div>
-                  )}
+                  <button
+                    onClick={() => handleEdit(product)}
+                    disabled={!canEdit}
+                    className="text-sky-600 hover:text-sky-900 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                    title="แก้ไข"
+                  >
+                    <FilePenLine className="h-5 w-5" />
+                  </button>
                 </td>
               </tr>
             ))}

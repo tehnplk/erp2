@@ -17,7 +17,7 @@ const paginationFields = {
 
 // Product schemas
 export const createProductSchema = z.object({
-  code: z.string().trim().optional(),
+  code: z.string().trim().min(1, 'กรุณาระบุรหัสสินค้า'),
   category: nonEmptyString,
   name: nonEmptyString,
   type: z.string().optional(),

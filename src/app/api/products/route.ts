@@ -4,7 +4,6 @@ import { apiSuccess, apiError, apiConflict } from '@/lib/api-response';
 import { cacheGet, cacheSet, cacheDelByPattern } from '@/lib/redis';
 import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { productQuerySchema, createProductSchema } from '@/lib/validation/schemas';
-import { buildNextProductCode, getProductCodePrefixForCategory } from '@/lib/product-code';
 import { runListQuery } from '@/lib/list-query';
 import { productAllowsPlanFlagSql } from '@/lib/usage-plan';
 
@@ -91,24 +90,7 @@ export async function POST(request: NextRequest) {
       return validation.error;
     }
 
-    const requestedCode = validation.data.code?.trim() ?? '';
-    let productCode = requestedCode;
-
-    if (!productCode) {
-      const prefix = getProductCodePrefixForCategory(validation.data.category);
-      if (!prefix) {
-        return apiError('ไม่สามารถสร้างรหัสสินค้าอัตโนมัติสำหรับหมวดนี้ได้', 400);
-      }
-
-      const existingCodesResult = await pgQuery<{ code: string }>(
-        `SELECT code
-         FROM public.product
-         WHERE code LIKE $1
-         ORDER BY code DESC`,
-        [`${prefix}-%`]
-      );
-      productCode = buildNextProductCode(prefix, existingCodesResult.rows.map((row) => row.code));
-    }
+    const productCode = validation.data.code;
 
     const existingProductResult = await pgQuery(`SELECT id FROM public.product WHERE code = $1 LIMIT 1`, [productCode]);
     if (existingProductResult.rows.length > 0) {
