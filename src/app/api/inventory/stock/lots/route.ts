@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { apiError, apiSuccess } from '@/lib/api-response';
-import { getConfiguredBudgetYear } from '@/lib/budget-year';
-import { quotaUsageColumnsSql } from '@/lib/inventory-issue';
+import { currentBudgetYear } from '@/lib/budget-year';
+import { issueBudgetYear, knownInventoryError, quotaUsageColumnsSql } from '@/lib/inventory-issue';
 import { pgQuery } from '@/lib/pg';
 import { validateQuery } from '@/lib/validation/validate';
 import { inventoryStockLotQuerySchema } from '@/lib/validation/schemas';
@@ -44,6 +44,7 @@ export async function GET(request: NextRequest) {
     const {
       product_id,
       requesting_department_id,
+      issue_date,
       search,
       category,
       product_type,
@@ -60,7 +61,7 @@ export async function GET(request: NextRequest) {
       return apiError('กรุณาเลือกหน่วยงานก่อนค้นหาเฉพาะรายการตามแผนการใช้', 400);
     }
 
-    const currentBudgetYear = await getConfiguredBudgetYear(pgQuery);
+    const budgetYear = issue_date ? issueBudgetYear(issue_date) : currentBudgetYear();
     const whereClauses: string[] = [];
     const params: Array<string | number | null> = [];
 
@@ -101,7 +102,7 @@ export async function GET(request: NextRequest) {
     if (usage_plan_only === 'true' && requesting_department_id) {
       params.push(requesting_department_id);
       const departmentParam = `$${params.length}`;
-      params.push(currentBudgetYear);
+      params.push(budgetYear);
       const budgetYearParam = `$${params.length}`;
       whereClauses.push(`EXISTS (
         SELECT 1
@@ -130,7 +131,7 @@ export async function GET(request: NextRequest) {
 
     const countParams = params.slice();
     const listParams = params.slice();
-    listParams.push(currentBudgetYear);
+    listParams.push(budgetYear);
     const budgetYearParam = `$${listParams.length}`;
     listParams.push(requesting_department_id ?? null);
     const departmentParam = `$${listParams.length}`;
@@ -206,6 +207,7 @@ export async function GET(request: NextRequest) {
     return apiSuccess(rows, undefined, countResult.rows[0]?.count ?? 0, 200, { page, page_size });
   } catch (error) {
     console.error('Error listing inventory stock lots:', error);
-    return apiError('Failed to list inventory stock lots');
+    const known = knownInventoryError(error);
+    return apiError(known?.message ?? 'Failed to list inventory stock lots', known?.status ?? 500);
   }
 }

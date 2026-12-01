@@ -32,6 +32,19 @@ export const getActiveUserByProviderId = async (providerId: string) => {
   return result.rows[0] ?? null;
 };
 
+const ACCESS_USER_TTL_MS = 60_000;
+const accessUserCache = new Map<string, { user: AuthUserRecord | null; expiresAt: number }>();
+
+// Role, department and is_active as they are now, not as they were when the JWT was issued.
+export const getCurrentAuthUser = async (providerId: string) => {
+  const cached = accessUserCache.get(providerId);
+  if (cached && cached.expiresAt > Date.now()) return cached.user;
+
+  const user = await getActiveUserByProviderId(providerId);
+  accessUserCache.set(providerId, { user, expiresAt: Date.now() + ACCESS_USER_TTL_MS });
+  return user;
+};
+
 export const touchUserLastLogin = async (userId: string) => {
   await pgQuery('UPDATE public.users SET last_login_at = now() WHERE id = $1', [userId]);
 };

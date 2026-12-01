@@ -46,14 +46,23 @@ const authConfig = {
     }),
   ],
   callbacks: {
-    jwt({ token, user }) {
+    async jwt({ token, user }) {
       if (user) {
         token.providerId = user.providerId;
         token.role = user.role;
         token.departmentId = user.departmentId;
         token.isDepartmentOwner = user.isDepartmentOwner;
+        return token;
       }
+      if (!token.providerId) return null;
 
+      // A demoted, moved or deactivated user must not keep the rights frozen into the cookie.
+      const { getCurrentAuthUser } = await import('@/lib/users');
+      const current = await getCurrentAuthUser(token.providerId);
+      if (!current) return null;
+      token.role = current.role;
+      token.departmentId = current.department_id;
+      token.isDepartmentOwner = current.is_department_owner;
       return token;
     },
     session({ session, token }) {

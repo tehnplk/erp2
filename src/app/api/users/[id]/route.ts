@@ -1,26 +1,13 @@
-import { auth } from '@/auth';
-import { apiConflict, apiError, apiForbidden, apiNotFound, apiSuccess, apiUnauthorized } from '@/lib/api-response';
+import { apiConflict, apiError, apiNotFound, apiSuccess } from '@/lib/api-response';
+import { requireAdmin } from '@/lib/require-admin';
 import { hashPassword } from '@/lib/password';
 import { pgQuery } from '@/lib/pg';
+import { invalidateCaches } from '@/lib/redis';
 import { DuplicateUserProviderIdError, UserNotFoundError, deleteUserRecord, updateUserRecord } from '@/lib/user-management';
 import { updateUserSchema } from '@/lib/validation/schemas';
 import { validateRequest } from '@/lib/validation/validate';
 
 export const runtime = 'nodejs';
-
-const requireAdmin = async () => {
-  const session = await auth();
-
-  if (!session?.user) {
-    return { response: apiUnauthorized('Login required') };
-  }
-
-  if (session.user.role !== 'Admin') {
-    return { response: apiForbidden('Admin role required') };
-  }
-
-  return { session };
-};
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const admin = await requireAdmin();
@@ -38,6 +25,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       query: pgQuery,
       hashPassword,
     });
+    await invalidateCaches();
 
     return apiSuccess(user, 'User updated successfully');
   } catch (error) {
@@ -61,6 +49,7 @@ export async function DELETE(_request: Request, context: { params: Promise<{ id:
   try {
     const { id } = await context.params;
     const user = await deleteUserRecord(id, pgQuery);
+    await invalidateCaches();
 
     return apiSuccess(user, 'User deleted successfully');
   } catch (error) {

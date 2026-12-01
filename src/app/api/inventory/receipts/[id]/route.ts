@@ -1,7 +1,8 @@
 import { NextRequest } from 'next/server';
-import type { PoolClient } from 'pg';
 import { pgPool, pgQuery } from '@/lib/pg';
-import { apiConflict, apiError, apiSuccess } from '@/lib/api-response';
+import { apiError, apiSuccess } from '@/lib/api-response';
+import { applyLotDeltas, InventoryIssueRuleError, knownInventoryError, type LotDelta } from '@/lib/inventory-issue';
+import { invalidateCaches } from '@/lib/redis';
 import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, updateInventoryReceiptSchema } from '@/lib/validation/schemas';
 
@@ -12,71 +13,12 @@ type ReceiptItemRow = {
   total_price: number;
 };
 
-type StockDelta = {
-  product_id: number;
-  lot_no: string;
-  qty_delta: number;
-  value_delta: number;
-  receipt_date: string;
-};
-
-async function applyStockDelta(client: PoolClient, delta: StockDelta) {
-  const updateResult = await client.query(
-    `UPDATE public.inventory_stock_lot
-     SET
-       qty_on_hand = qty_on_hand + $3,
-       total_value = total_value + $4,
-       updated_at = now()
-     WHERE product_id = $1
-       AND lot_no = $2`,
-    [delta.product_id, delta.lot_no, delta.qty_delta, delta.value_delta]
-  );
-
-  if (updateResult.rowCount === 0) {
-    if (delta.qty_delta < 0 || delta.value_delta < 0) {
-      throw new Error(`Stock lot not found for reverse: product_id=${delta.product_id}, lot_no=${delta.lot_no}`);
-    }
-
-    await client.query(
-      `INSERT INTO public.inventory_stock_lot
-         (product_id, lot_no, qty_on_hand, total_value)
-       VALUES ($1, $2, $3, $4)`,
-      [delta.product_id, delta.lot_no, delta.qty_delta, delta.value_delta]
-    );
-  }
-
-  await client.query(
-    `DELETE FROM public.inventory_stock_lot
-     WHERE product_id = $1
-       AND lot_no = $2
-       AND qty_on_hand = 0
-       AND total_value = 0`,
-    [delta.product_id, delta.lot_no]
-  );
-}
-
-async function receiptHasIssuedLot(client: PoolClient, receiptId: number) {
-  const result = await client.query<{
-    product_code: string;
-    lot_no: string;
-  }>(
-    `SELECT
-       p.code AS product_code,
-       ri.lot_no
-     FROM public.inventory_receipt_item ri
-     INNER JOIN public.product p ON p.id = ri.product_id
-     INNER JOIN public.inventory_stock_lot isl
-       ON isl.product_id = ri.product_id
-      AND isl.lot_no = ri.lot_no
-     INNER JOIN public.inventory_issue_item iit ON iit.stock_lot_id = isl.id
-     WHERE ri.receipt_id = $1
-     ORDER BY ri.id ASC
-     LIMIT 1`,
-    [receiptId]
-  );
-
-  return result.rows[0] ?? null;
-}
+const reverseDelta = (item: ReceiptItemRow): LotDelta => ({
+  product_id: item.product_id,
+  lot_no: item.lot_no,
+  qty_delta: -Number(item.received_qty),
+  value_delta: -Number(item.total_price),
+});
 
 export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
@@ -153,6 +95,8 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
 
 export async function PUT(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const client = await pgPool.connect();
+  const query = (text: string, params?: unknown[]) => client.query(text, params);
+  let inTransaction = false;
 
   try {
     const params = await context.params;
@@ -169,6 +113,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
     const { receipt_type, receipt_date, delivery_note_no, note, items } = validation.data;
 
     await client.query('BEGIN');
+    inTransaction = true;
 
     const receiptResult = await client.query<{ id: number }>(
       `SELECT id
@@ -178,13 +123,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
       [id]
     );
     if (receiptResult.rowCount === 0) {
-      throw new Error('Receipt not found');
-    }
-
-    const issuedLot = await receiptHasIssuedLot(client, id);
-    if (issuedLot) {
-      await client.query('ROLLBACK');
-      return apiConflict(`มี LOT ที่ถูกเบิกจ่ายแล้ว (${issuedLot.product_code} / ${issuedLot.lot_no}) กรุณาลบใบเบิกจ่ายเพื่อคืนสินค้าเข้าคลังก่อนแก้ไขใบรับเข้า`);
+      throw new InventoryIssueRuleError('Receipt not found', 404);
     }
 
     const oldItemsResult = await client.query<ReceiptItemRow>(
@@ -193,16 +132,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
        WHERE receipt_id = $1`,
       [id]
     );
-
-    for (const oldItem of oldItemsResult.rows) {
-      await applyStockDelta(client, {
-        product_id: oldItem.product_id,
-        lot_no: oldItem.lot_no,
-        qty_delta: -Number(oldItem.received_qty),
-        value_delta: -Number(oldItem.total_price),
-        receipt_date,
-      });
-    }
+    const deltas = oldItemsResult.rows.map(reverseDelta);
 
     await client.query(`DELETE FROM public.inventory_receipt_item WHERE receipt_id = $1`, [id]);
 
@@ -234,7 +164,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
       );
       const product = productResult.rows[0];
       if (!product) {
-        throw new Error(`Product code not found: ${item.product_code}`);
+        throw new InventoryIssueRuleError(`Product code not found: ${item.product_code}`);
       }
 
       const qty = Number(item.received_qty);
@@ -248,21 +178,22 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
         [id, product.id, item.lot_no.trim(), qty, totalPrice, unitPrice]
       );
 
-      await applyStockDelta(client, {
-        product_id: product.id,
-        lot_no: item.lot_no.trim(),
-        qty_delta: qty,
-        value_delta: totalPrice,
-        receipt_date,
-      });
+      deltas.push({ product_id: product.id, lot_no: item.lot_no.trim(), qty_delta: qty, value_delta: totalPrice });
     }
 
+    await applyLotDeltas(query, deltas);
     await client.query('COMMIT');
+    inTransaction = false;
+    await invalidateCaches();
     return apiSuccess({ id }, 'Inventory receipt updated successfully');
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (inTransaction) await client.query('ROLLBACK');
     console.error('Error updating inventory receipt:', error);
-    return apiError(error instanceof Error ? error.message : 'Failed to update inventory receipt');
+    const known = knownInventoryError(error);
+    return apiError(
+      known?.message ?? (error instanceof Error ? error.message : 'Failed to update inventory receipt'),
+      known?.status ?? 500
+    );
   } finally {
     client.release();
   }
@@ -270,6 +201,8 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
 
 export async function DELETE(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const client = await pgPool.connect();
+  const query = (text: string, params?: unknown[]) => client.query(text, params);
+  let inTransaction = false;
 
   try {
     const params = await context.params;
@@ -278,23 +211,17 @@ export async function DELETE(_request: NextRequest, context: { params: Promise<{
     const { id } = idValidation.data;
 
     await client.query('BEGIN');
+    inTransaction = true;
 
-    const receiptResult = await client.query<{ id: number; receipt_date: string }>(
-      `SELECT id, receipt_date::text
+    const receiptResult = await client.query<{ id: number }>(
+      `SELECT id
        FROM public.inventory_receipt
        WHERE id = $1
        FOR UPDATE`,
       [id]
     );
-    const receipt = receiptResult.rows[0];
-    if (!receipt) {
-      throw new Error('Receipt not found');
-    }
-
-    const issuedLot = await receiptHasIssuedLot(client, id);
-    if (issuedLot) {
-      await client.query('ROLLBACK');
-      return apiConflict(`มี LOT ที่ถูกเบิกจ่ายแล้ว (${issuedLot.product_code} / ${issuedLot.lot_no}) กรุณาลบใบเบิกจ่ายเพื่อคืนสินค้าเข้าคลังก่อนลบใบรับเข้า`);
+    if (receiptResult.rowCount === 0) {
+      throw new InventoryIssueRuleError('Receipt not found', 404);
     }
 
     const oldItemsResult = await client.query<ReceiptItemRow>(
@@ -304,25 +231,22 @@ export async function DELETE(_request: NextRequest, context: { params: Promise<{
       [id]
     );
 
-    for (const oldItem of oldItemsResult.rows) {
-      await applyStockDelta(client, {
-        product_id: oldItem.product_id,
-        lot_no: oldItem.lot_no,
-        qty_delta: -Number(oldItem.received_qty),
-        value_delta: -Number(oldItem.total_price),
-        receipt_date: receipt.receipt_date,
-      });
-    }
-
+    await applyLotDeltas(query, oldItemsResult.rows.map(reverseDelta));
     await client.query(`DELETE FROM public.inventory_receipt_item WHERE receipt_id = $1`, [id]);
     await client.query(`DELETE FROM public.inventory_receipt WHERE id = $1`, [id]);
 
     await client.query('COMMIT');
+    inTransaction = false;
+    await invalidateCaches();
     return apiSuccess({ id }, 'Inventory receipt deleted successfully');
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (inTransaction) await client.query('ROLLBACK');
     console.error('Error deleting inventory receipt:', error);
-    return apiError(error instanceof Error ? error.message : 'Failed to delete inventory receipt');
+    const known = knownInventoryError(error);
+    return apiError(
+      known?.message ?? (error instanceof Error ? error.message : 'Failed to delete inventory receipt'),
+      known?.status ?? 500
+    );
   } finally {
     client.release();
   }

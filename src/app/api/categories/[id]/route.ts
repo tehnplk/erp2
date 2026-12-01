@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pgQuery } from '@/lib/pg';
-import { cacheDel, cacheGet, cacheSet, cacheDelByPattern } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateCaches } from '@/lib/redis';
 import { idParamSchema } from '@/lib/validation/schemas';
+import { isForeignKeyViolation, referenceConflict, referencedConflictMessage } from '@/lib/master-references';
+
+// product.category stores the category name, so a name only orphans products once no other row carries it.
+const categoryNameConflict = async (action: string, id: number, name: string) => {
+  const sibling = await pgQuery('SELECT 1 FROM public.category WHERE category = $1 AND id <> $2 LIMIT 1', [name, id]);
+  if (sibling.rows.length > 0) return null;
+  return referenceConflict(action, [{ label: 'สินค้า', table: 'product', column: 'category', value: name }]);
+};
 
 // GET /api/categories/[id] - Get category by ID
 export async function GET(
@@ -86,12 +94,23 @@ export async function PUT(
       );
     }
 
-    const existingResult = await pgQuery('SELECT id FROM public.category WHERE id = $1 LIMIT 1', [numericId]);
-    if (existingResult.rows.length === 0) {
+    const existingResult = await pgQuery('SELECT id, category FROM public.category WHERE id = $1 LIMIT 1', [numericId]);
+    const existing = existingResult.rows[0];
+    if (!existing) {
       return NextResponse.json(
         { success: false, error: 'Category not found' },
         { status: 404 }
       );
+    }
+
+    const duplicateCode = await pgQuery('SELECT 1 FROM public.category WHERE category_code = $1 AND id <> $2 LIMIT 1', [category_code, numericId]);
+    if (duplicateCode.rows.length > 0) {
+      return NextResponse.json({ success: false, error: 'รหัสหมวดหมู่นี้ถูกใช้งานแล้ว' }, { status: 409 });
+    }
+
+    if (existing.category !== category) {
+      const blocked = await categoryNameConflict('เปลี่ยนชื่อหมวดหมู่', numericId, existing.category);
+      if (blocked) return blocked;
     }
 
     const updatedResult = await pgQuery(
@@ -102,10 +121,7 @@ export async function PUT(
       [category_code, category, type, subtype, is_active ?? true, numericId]
     );
 
-    await cacheDelByPattern('erp:categories:list:*');
-    await cacheDelByPattern('erp:categories:filters');
-    await cacheDelByPattern('erp:usage_plans:filters*');
-    await cacheDel(`erp:categories:detail:${numericId}`);
+    await invalidateCaches();
 
     return NextResponse.json({
       success: true,
@@ -136,26 +152,30 @@ export async function DELETE(
     }
     const numericId = idResult.data.id;
 
-    const existingResult = await pgQuery('SELECT id FROM public.category WHERE id = $1 LIMIT 1', [numericId]);
-    if (existingResult.rows.length === 0) {
+    const existingResult = await pgQuery('SELECT id, category FROM public.category WHERE id = $1 LIMIT 1', [numericId]);
+    const existing = existingResult.rows[0];
+    if (!existing) {
       return NextResponse.json(
         { success: false, error: 'Category not found' },
         { status: 404 }
       );
     }
 
+    const blocked = await categoryNameConflict('ลบหมวดหมู่', numericId, existing.category);
+    if (blocked) return blocked;
+
     await pgQuery('DELETE FROM public.category WHERE id = $1', [numericId]);
 
-    await cacheDelByPattern('erp:categories:list:*');
-    await cacheDelByPattern('erp:categories:filters');
-    await cacheDelByPattern('erp:usage_plans:filters*');
-    await cacheDel(`erp:categories:detail:${numericId}`);
+    await invalidateCaches();
 
     return NextResponse.json({
       success: true,
       message: 'Category deleted successfully'
     });
   } catch (error) {
+    if (isForeignKeyViolation(error)) {
+      return NextResponse.json({ success: false, error: referencedConflictMessage('ลบหมวดหมู่') }, { status: 409 });
+    }
     console.error('Error deleting category:', error);
     return NextResponse.json(
       { success: false, error: 'Failed to delete category' },

@@ -1,3 +1,4 @@
+import { canActOnAnyDepartment } from './access-control.ts';
 import { budgetYearOfDateString, budgetYearSql } from './budget-year.ts';
 import { usagePlanQuotaSql } from './purchase-plan.ts';
 
@@ -9,9 +10,38 @@ export type InventoryQuery = (
 export type IssueLineInput = { stock_lot_id: number; issued_qty: number };
 
 export class InventoryIssueRuleError extends Error {
-  constructor(message: string) {
+  status: number;
+
+  constructor(message: string, status = 400) {
     super(message);
     this.name = 'InventoryIssueRuleError';
+    this.status = status;
+  }
+}
+
+const cents = (value: number) => Math.round(value * 100);
+
+export function knownInventoryError(error: unknown): { status: number; message: string } | null {
+  if (error instanceof InventoryIssueRuleError) return { status: error.status, message: error.message };
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === '23503') return { status: 409, message: 'ข้อมูลที่อ้างอิงไม่มีอยู่หรือยังถูกใช้งานอยู่ กรุณารีเฟรชหน้าแล้วลองใหม่' };
+  if (code === '23505') return { status: 409, message: 'ข้อมูลซ้ำกับรายการที่มีอยู่แล้ว กรุณาลองใหม่อีกครั้ง' };
+  return null;
+}
+
+export function canIssueForDepartment(
+  user: { role?: string | null; departmentId?: number | null } | null | undefined,
+  departmentId: number
+) {
+  if (canActOnAnyDepartment(user?.role)) return true;
+  return user?.departmentId != null && Number(user.departmentId) === Number(departmentId);
+}
+
+export function issueBudgetYear(issueDate: string) {
+  try {
+    return budgetYearOfDateString(issueDate);
+  } catch {
+    throw new InventoryIssueRuleError(`วันที่เบิกไม่ถูกต้อง: ${issueDate}`);
   }
 }
 
@@ -32,18 +62,18 @@ export function quotaUsageColumnsSql(refs: {
         AND up.budget_year = ${refs.budgetYear}
     ), 0)::int AS current_budget_quota,
     COALESCE((
-      SELECT SUM(iit_quota.issued_qty)::int
+      SELECT SUM(iit_quota.issued_qty)::float8
       FROM public.inventory_issue_item iit_quota
       INNER JOIN public.inventory_issue ii_quota ON ii_quota.id = iit_quota.issue_id
       INNER JOIN public.inventory_stock_lot isl_quota ON isl_quota.id = iit_quota.stock_lot_id
       WHERE ii_quota.requesting_department_id = ${refs.departmentId}
         AND isl_quota.product_id = ${refs.productId}
         AND ${budgetYearSql('ii_quota.issue_date')} = ${refs.budgetYear}
-    ), 0)::int AS issued_qty_current_budget_year`;
+    ), 0)::float8 AS issued_qty_current_budget_year`;
 }
 
-export function buildIssueNo(now: Date, id: number) {
-  return `ISS-${now.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${id}`;
+export function buildDocNo(prefix: string, now: Date, id: number) {
+  return `${prefix}-${now.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${id}`;
 }
 
 export async function insertIssueHeader(
@@ -55,7 +85,7 @@ export async function insertIssueHeader(
     `SELECT nextval(pg_get_serial_sequence('public.inventory_issue', 'id'))::int AS id`
   );
   const id: number = nextIdResult.rows[0].id;
-  const issueNo = buildIssueNo(now, id);
+  const issueNo = buildDocNo('ISS', now, id);
   await query(
     `
       INSERT INTO public.inventory_issue (id, issue_no, issue_date, requesting_department_id, note)
@@ -77,12 +107,7 @@ export async function validateIssueQuota(
   }
 ) {
   const { requestingDepartmentId, issueDate, items, excludeIssueId } = params;
-  let budgetYear: number;
-  try {
-    budgetYear = budgetYearOfDateString(issueDate);
-  } catch {
-    throw new InventoryIssueRuleError(`วันที่เบิกไม่ถูกต้อง: ${issueDate}`);
-  }
+  const budgetYear = issueBudgetYear(issueDate);
   if (items.length === 0) return;
 
   const departmentResult = await query(
@@ -118,10 +143,16 @@ export async function validateIssueQuota(
     if (!productCode) {
       throw new InventoryIssueRuleError(`ไม่พบข้อมูลล็อตสินค้า ${lotId}`);
     }
-    requestedByProductCode.set(productCode, (requestedByProductCode.get(productCode) ?? 0) + Number(item.issued_qty));
+    requestedByProductCode.set(productCode, cents((requestedByProductCode.get(productCode) ?? 0) + Number(item.issued_qty)) / 100);
   }
 
-  const productCodes = [...requestedByProductCode.keys()];
+  const productCodes = [...requestedByProductCode.keys()].sort();
+
+  for (const productCode of productCodes) {
+    await query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+      `inventory-issue-quota:${requestingDepartmentId}:${productCode}:${budgetYear}`,
+    ]);
+  }
 
   const approvedQuotaResult = await query(
     `
@@ -141,7 +172,7 @@ export async function validateIssueQuota(
 
   const issuedQtyResult = await query(
     `
-      SELECT p.code AS product_code, COALESCE(SUM(iit.issued_qty), 0)::int AS issued_qty
+      SELECT p.code AS product_code, COALESCE(SUM(iit.issued_qty), 0)::float8 AS issued_qty
       FROM public.inventory_issue_item iit
       INNER JOIN public.inventory_issue ii ON ii.id = iit.issue_id
       INNER JOIN public.inventory_stock_lot isl ON isl.id = iit.stock_lot_id
@@ -162,12 +193,36 @@ export async function validateIssueQuota(
   for (const [productCode, requestedQty] of requestedByProductCode.entries()) {
     const approvedQuota = approvedQuotaByProductCode.get(productCode) ?? 0;
     const issuedQty = issuedQtyByProductCode.get(productCode) ?? 0;
-    if (requestedQty > approvedQuota - issuedQty) {
+    if (cents(requestedQty) > cents(approvedQuota) - cents(issuedQty)) {
       throw new InventoryIssueRuleError(
         `สินค้า ${productCode} เบิกเกินโควต้าปีงบ ${budgetYear} (โควต้า ${approvedQuota}, เบิกแล้ว ${issuedQty}, ขอเบิก ${requestedQty})`
       );
     }
   }
+}
+
+// Pairs each requested line with an identical existing line (same lot and qty); everything else
+// is removed or added, so untouched lines keep their stored value.
+export function diffIssueLines<T extends IssueLineInput>(current: T[], next: IssueLineInput[]) {
+  const removed = [...current];
+  const added: IssueLineInput[] = [];
+  for (const line of next) {
+    const index = removed.findIndex(
+      (item) => Number(item.stock_lot_id) === Number(line.stock_lot_id) && cents(Number(item.issued_qty)) === cents(Number(line.issued_qty))
+    );
+    if (index >= 0) removed.splice(index, 1);
+    else added.push(line);
+  }
+  return { removed, added };
+}
+
+export async function lockStockLots(query: InventoryQuery, stockLotIds: number[]) {
+  const ids = [...new Set(stockLotIds.map(Number))];
+  if (ids.length === 0) return;
+  await query(
+    `SELECT id FROM public.inventory_stock_lot WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`,
+    [ids]
+  );
 }
 
 export async function reduceStockLot(query: InventoryQuery, stockLotId: number, qty: number) {
@@ -176,6 +231,7 @@ export async function reduceStockLot(query: InventoryQuery, stockLotId: number, 
       SELECT
         id,
         qty_on_hand::float8 AS qty_on_hand,
+        total_value::float8 AS total_value,
         CASE
           WHEN qty_on_hand <= 0 THEN 0
           ELSE ROUND(total_value / qty_on_hand, 4)
@@ -191,19 +247,22 @@ export async function reduceStockLot(query: InventoryQuery, stockLotId: number, 
   if (!lot) {
     throw new InventoryIssueRuleError(`Stock lot not found: ${stockLotId}`);
   }
-  if (Number(lot.qty_on_hand) < qty) {
+  if (cents(Number(lot.qty_on_hand)) < cents(qty)) {
     throw new InventoryIssueRuleError(`ไม่สามารถเบิกเกินคงเหลือของล็อต ${stockLotId}`);
   }
 
   const unitPrice = Number(lot.avg_unit_price || 0);
-  const lineValue = Number((qty * unitPrice).toFixed(2));
+  const lotValue = Number(lot.total_value || 0);
+  const lineValue = cents(qty) === cents(Number(lot.qty_on_hand))
+    ? lotValue
+    : Math.min(Number((qty * unitPrice).toFixed(2)), lotValue);
 
   const updateResult = await query(
     `
       UPDATE public.inventory_stock_lot
       SET
         qty_on_hand = qty_on_hand - $2,
-        total_value = GREATEST(total_value - $3, 0),
+        total_value = total_value - $3,
         updated_at = now()
       WHERE id = $1
         AND qty_on_hand >= $2
@@ -238,4 +297,87 @@ export async function restoreStockLot(query: InventoryQuery, stockLotId: number,
     `,
     [stockLotId, qty, totalValue]
   );
+}
+
+export type LotDelta = { product_id: number; lot_no: string; qty_delta: number; value_delta: number };
+
+// Applies receipt-side changes to stock lots. Deltas on the same lot are netted first, so an edit is
+// judged by the lot's final state: a lot that was issued from may change as long as it keeps enough
+// on hand and its remaining value stays consistent.
+export async function applyLotDeltas(query: InventoryQuery, deltas: LotDelta[]) {
+  const lotKey = (productId: number, lotNo: string) => JSON.stringify([Number(productId), lotNo]);
+  const net = new Map<string, LotDelta>();
+  for (const delta of deltas) {
+    const key = lotKey(delta.product_id, delta.lot_no);
+    const previous = net.get(key);
+    net.set(key, {
+      ...delta,
+      qty_delta: cents((previous?.qty_delta ?? 0) + delta.qty_delta) / 100,
+      value_delta: cents((previous?.value_delta ?? 0) + delta.value_delta) / 100,
+    });
+  }
+  const changed = [...net.values()].filter((delta) => delta.qty_delta !== 0 || delta.value_delta !== 0);
+  if (changed.length === 0) return;
+
+  const lotResult = await query(
+    `SELECT id, product_id, lot_no, qty_on_hand::float8 AS qty_on_hand, total_value::float8 AS total_value
+     FROM public.inventory_stock_lot
+     WHERE (product_id, lot_no) IN (SELECT * FROM unnest($1::int[], $2::text[]))
+     ORDER BY id
+     FOR UPDATE`,
+    [changed.map((delta) => delta.product_id), changed.map((delta) => delta.lot_no)]
+  );
+  const lotByKey = new Map(lotResult.rows.map((row) => [lotKey(row.product_id, row.lot_no), row]));
+
+  for (const delta of changed) {
+    const lot = lotByKey.get(lotKey(delta.product_id, delta.lot_no));
+    if (!lot) {
+      if (delta.qty_delta < 0 || delta.value_delta < 0) {
+        throw new InventoryIssueRuleError(`ไม่พบ LOT ${delta.lot_no} ในคลัง`, 409);
+      }
+      await query(
+        `INSERT INTO public.inventory_stock_lot (product_id, lot_no, qty_on_hand, total_value)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (product_id, lot_no)
+         DO UPDATE SET
+           qty_on_hand = public.inventory_stock_lot.qty_on_hand + EXCLUDED.qty_on_hand,
+           total_value = public.inventory_stock_lot.total_value + EXCLUDED.total_value,
+           updated_at = now()`,
+        [delta.product_id, delta.lot_no, delta.qty_delta, delta.value_delta]
+      );
+      continue;
+    }
+
+    const nextQty = cents(Number(lot.qty_on_hand) + delta.qty_delta);
+    const nextValue = cents(Number(lot.total_value) + delta.value_delta);
+    if (nextQty < 0) {
+      throw new InventoryIssueRuleError(
+        `LOT ${delta.lot_no} คงเหลือ ${Number(lot.qty_on_hand)} ไม่พอให้ลดยอดรับเข้า ${-delta.qty_delta} เพราะถูกเบิกจ่ายไปแล้วบางส่วน กรุณาลบหรือแก้ไขใบเบิกจ่ายที่เกี่ยวข้องก่อน`,
+        409
+      );
+    }
+    if (nextValue < 0 || (nextQty === 0 && nextValue !== 0)) {
+      throw new InventoryIssueRuleError(
+        `LOT ${delta.lot_no} ถูกเบิกจ่ายไปแล้ว การแก้ไขนี้ทำให้มูลค่าคงเหลือของ LOT ไม่ถูกต้อง กรุณาลบหรือแก้ไขใบเบิกจ่ายที่เกี่ยวข้องก่อน`,
+        409
+      );
+    }
+
+    await query(
+      `UPDATE public.inventory_stock_lot
+       SET qty_on_hand = qty_on_hand + $2, total_value = total_value + $3, updated_at = now()
+       WHERE id = $1`,
+      [lot.id, delta.qty_delta, delta.value_delta]
+    );
+    if (nextQty === 0) {
+      await query(
+        `DELETE FROM public.inventory_stock_lot isl
+         WHERE isl.id = $1
+           AND isl.qty_on_hand = 0
+           AND isl.total_value = 0
+           AND NOT EXISTS (SELECT 1 FROM public.inventory_issue_item iit WHERE iit.stock_lot_id = isl.id)`,
+        [lot.id]
+      );
+    }
+  }
 }

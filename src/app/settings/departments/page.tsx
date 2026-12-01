@@ -30,7 +30,7 @@ export default function DepartmentsPage() {
     is_active: true
   });
   const [showBulkForm, setShowBulkForm] = useState(false);
-  const [bulkRecords, setBulkRecords] = useState<any[]>([]);
+  const [bulkRecords, setBulkRecords] = useState<Array<{ id: number; name: string; department_code: string; is_active: boolean; error: string }>>([]);
   const [toast, setToast] = useState<{
     message: string;
     type: 'success' | 'error';
@@ -56,8 +56,14 @@ export default function DepartmentsPage() {
 
   const createEmptyBulkDepartmentRecord = () => ({
     id: Date.now() + Math.random(),
-    ...createEmptyDepartmentRecord()
+    ...createEmptyDepartmentRecord(),
+    error: ''
   });
+
+  const showToast = (message: string, type: 'success' | 'error') => {
+    setToast({ message, type, visible: true });
+    setTimeout(() => setToast((current) => ({ ...current, visible: false })), 3000);
+  };
 
   const fetchDepartments = async () => {
     try {
@@ -221,10 +227,12 @@ export default function DepartmentsPage() {
         if (response.ok) {
           await fetchDepartments();
         } else {
-          console.error('Failed to delete department');
+          const errorData = await response.json().catch(() => null);
+          showToast(errorData?.error || 'เกิดข้อผิดพลาดในการลบแผนก', 'error');
         }
       } catch (error) {
         console.error('Error deleting department:', error);
+        showToast('เกิดข้อผิดพลาดในการลบแผนก', 'error');
       }
     }
   };
@@ -331,60 +339,61 @@ export default function DepartmentsPage() {
   const saveBulkDepartments = async () => {
     if (!canCreate) return;
     try {
-      const validRecords = bulkRecords.filter(record => record.name.trim() !== '');
+      const filledRecords = bulkRecords.filter(record => record.name.trim() !== '' || record.department_code.trim() !== '');
 
-      if (validRecords.length === 0) {
-        setToast({
-          message: 'กรุณากรอกชื่อแผนกอย่างน้อย 1 รายการ',
-          type: 'error',
-          visible: true
-        });
-        setTimeout(() => {
-          setToast({ ...toast, visible: false });
-        }, 3000);
+      if (filledRecords.length === 0) {
+        showToast('กรุณากรอกแผนกอย่างน้อย 1 รายการ', 'error');
         return;
       }
 
-      const promises = validRecords.map(record =>
-        fetch('/api/departments', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: record.name.trim()
-          })
-        })
-      );
+      const checkedRecords = filledRecords.map(record => ({
+        ...record,
+        error: !DEPARTMENT_CODE_PATTERN.test(record.department_code.trim())
+          ? 'กรุณากรอกรหัสแผนก 4 หลัก'
+          : !record.name.trim()
+            ? 'กรุณากรอกชื่อแผนก'
+            : ''
+      }));
 
-      const results = await Promise.allSettled(promises);
-      const successful = results.filter(result => result.status === 'fulfilled' && result.value.ok).length;
-      const failed = results.length - successful;
-
-      if (successful > 0) {
-        setShowBulkForm(false);
-        setBulkRecords([]);
-        fetchDepartments();
-
-        setToast({
-          message: `บันทึกสำเร็จ ${successful} รายการ${failed > 0 ? `, ไม่สำเร็จ ${failed} รายการ` : ''}`,
-          type: 'success',
-          visible: true
-        });
-
-        setTimeout(() => {
-          setToast({ ...toast, visible: false });
-        }, 3000);
+      if (checkedRecords.some(record => record.error)) {
+        setBulkRecords(checkedRecords);
+        showToast('กรุณาแก้ไขรายการที่มีข้อผิดพลาด', 'error');
+        return;
       }
 
-      if (failed > 0 && successful === 0) {
-        setToast({
-          message: 'เกิดข้อผิดพลาดในการบันทึกข้อมูลทั้งหมด',
-          type: 'error',
-          visible: true
-        });
+      const results = await Promise.all(checkedRecords.map(async record => {
+        try {
+          const response = await fetch('/api/departments', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: record.name.trim(),
+              department_code: record.department_code.trim(),
+              is_active: true
+            })
+          });
+          if (response.ok) return { ...record, error: '' };
+          const errorData = await response.json().catch(() => null);
+          return { ...record, error: errorData?.error || 'บันทึกไม่สำเร็จ' };
+        } catch {
+          return { ...record, error: 'บันทึกไม่สำเร็จ' };
+        }
+      }));
 
-        setTimeout(() => {
-          setToast({ ...toast, visible: false });
-        }, 3000);
+      const failedRecords = results.filter(record => record.error);
+      const successful = results.length - failedRecords.length;
+
+      if (successful > 0) {
+        fetchDepartments();
+      }
+
+      if (failedRecords.length === 0) {
+        setShowBulkForm(false);
+        setBulkRecords([]);
+        showToast(`บันทึกสำเร็จ ${successful} รายการ`, 'success');
+      } else {
+        setBulkRecords(failedRecords);
+        showToast(`บันทึกสำเร็จ ${successful} รายการ, ไม่สำเร็จ ${failedRecords.length} รายการ (ดูรายละเอียดในแต่ละแถว)`, 'error');
       }
     } catch (error) {
       console.error('Error saving bulk departments:', error);
@@ -502,6 +511,7 @@ export default function DepartmentsPage() {
                   <thead className="bg-gray-100">
                     <tr>
                       <th className="px-4 py-2 text-left text-[10px] font-medium text-gray-500 uppercase">ลำดับ</th>
+                      <th className="px-4 py-2 text-left text-[10px] font-medium text-gray-500 uppercase">รหัสแผนก</th>
                       <th className="px-4 py-2 text-left text-[10px] font-medium text-gray-500 uppercase">ชื่อแผนก</th>
                       <th className="px-4 py-2 text-left text-[10px] font-medium text-gray-500 uppercase">จัดการ</th>
                     </tr>
@@ -510,18 +520,33 @@ export default function DepartmentsPage() {
                     {bulkRecords.map((record, index) => (
                       <tr key={record.id} className="border-b border-gray-200">
                         <td className="px-4 py-3 text-xs text-gray-900">{index + 1}</td>
+                        <td className="px-4 py-3 w-28">
+                          <input
+                            type="text"
+                            value={record.department_code || ''}
+                            onChange={(e) => {
+                              const updated = [...bulkRecords];
+                              updated[index] = { ...updated[index], department_code: e.target.value, error: '' };
+                              setBulkRecords(updated);
+                            }}
+                            maxLength={4}
+                            placeholder="รหัส 4 หลัก"
+                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </td>
                         <td className="px-4 py-3">
                           <input
                             type="text"
                             value={record.name || ''}
                             onChange={(e) => {
                               const updated = [...bulkRecords];
-                              updated[index].name = e.target.value;
+                              updated[index] = { ...updated[index], name: e.target.value, error: '' };
                               setBulkRecords(updated);
                             }}
                             placeholder="ชื่อแผนก"
                             className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                           />
+                          {record.error && <p className="mt-1 text-xs text-red-600">{record.error}</p>}
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex gap-1">

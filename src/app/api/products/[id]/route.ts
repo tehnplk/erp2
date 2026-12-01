@@ -1,9 +1,16 @@
 import { NextRequest } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { apiSuccess, apiError, apiNotFound, apiConflict } from '@/lib/api-response';
-import { cacheDelByPattern } from '@/lib/redis';
+import { invalidateCaches } from '@/lib/redis';
 import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, updateProductSchema } from '@/lib/validation/schemas';
+import { isUniqueViolation } from '@/lib/db-errors';
+import { isForeignKeyViolation, referenceConflict, referencedConflictMessage } from '@/lib/master-references';
+
+const productCodeReferences = (code: string) => [
+  { label: 'แผนการใช้', table: 'usage_plan', column: 'product_code', value: code },
+  { label: 'อนุมัติจัดซื้อ', table: 'purchase_approval_detail', column: 'product_code', value: code },
+];
 
 const productColumns = `id, code, category, name, type, subtype, unit, purchase_department_id, cost_price::float8 AS cost_price, sell_price::float8 AS sell_price, stock_balance, stock_value::float8 AS stock_value, seller_code, image, flag_activate, admin_note, is_active, allow_in_plan, allow_out_of_plan`;
 const productSelect = `SELECT ${productColumns} FROM public.product`;
@@ -64,6 +71,8 @@ export async function PUT(
       if (duplicateCodeResult.rows.length > 0) {
         return apiConflict('Product with this code already exists');
       }
+      const blocked = await referenceConflict('เปลี่ยนรหัสสินค้า', productCodeReferences(existingProduct.code));
+      if (blocked) return blocked;
     }
 
     const columnMap: Record<string, string> = {
@@ -107,10 +116,16 @@ export async function PUT(
       values
     );
 
-    await cacheDelByPattern('erp:products:list:*');
+    await invalidateCaches();
 
     return apiSuccess(result.rows[0], 'Product updated successfully');
   } catch (error) {
+    if (isUniqueViolation(error)) {
+      return apiConflict('Product with this code already exists');
+    }
+    if (isForeignKeyViolation(error)) {
+      return apiConflict(referencedConflictMessage('แก้ไขสินค้า'));
+    }
     console.error('Error updating product:', error);
     return apiError('Failed to update product');
   }
@@ -128,15 +143,26 @@ export async function DELETE(
     }
 
     const { id } = idValidation.data;
-    const productResult = await pgQuery(`SELECT id FROM public.product WHERE id = $1 LIMIT 1`, [id]);
-    if (productResult.rows.length === 0) {
+    const productResult = await pgQuery(`SELECT id, code FROM public.product WHERE id = $1 LIMIT 1`, [id]);
+    const product = productResult.rows[0];
+    if (!product) {
       return apiNotFound('Product');
     }
 
+    const blocked = await referenceConflict('ลบสินค้า', [
+      ...productCodeReferences(product.code),
+      { label: 'คลังสินค้า', table: 'inventory_stock_lot', column: 'product_id', value: id },
+      { label: 'ใบรับเข้าคลัง', table: 'inventory_receipt_item', column: 'product_id', value: id },
+    ]);
+    if (blocked) return blocked;
+
     await pgQuery(`DELETE FROM public.product WHERE id = $1`, [id]);
-    await cacheDelByPattern('erp:products:list:*');
+    await invalidateCaches();
     return apiSuccess(null, 'Product deleted successfully');
   } catch (error) {
+    if (isForeignKeyViolation(error)) {
+      return apiConflict(referencedConflictMessage('ลบสินค้า'));
+    }
     console.error('Error deleting product:', error);
     return apiError('Failed to delete product');
   }

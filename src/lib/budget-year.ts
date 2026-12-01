@@ -30,6 +30,12 @@ export function budgetYearSql(dateExpression: string): string {
   END)`;
 }
 
+// Only a whole Buddhist Era year counts; a CE year such as 2026 is a typo, not year 2026 BE.
+export function parseBudgetYear(value: unknown): number | null {
+  const year = Number(value);
+  return Number.isInteger(year) && year >= 2500 && year <= 2700 ? year : null;
+}
+
 export async function getConfiguredBudgetYear(query: BudgetYearQuery, now: Date = new Date()): Promise<number> {
   const result = await query(
     `SELECT NULLIF(TRIM(sys_value), '') AS sys_value
@@ -37,6 +43,5 @@ export async function getConfiguredBudgetYear(query: BudgetYearQuery, now: Date 
      WHERE sys_name = 'budget_year'
      LIMIT 1`
   );
-  const configured = Number(result.rows[0]?.sys_value ?? '');
-  return Number.isFinite(configured) && configured > 0 ? configured : budgetYearOf(now);
+  return parseBudgetYear(result.rows[0]?.sys_value) ?? budgetYearOf(now);
 }

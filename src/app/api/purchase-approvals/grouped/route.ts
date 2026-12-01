@@ -6,7 +6,7 @@ import { get_approval_doc_status_code } from '@/lib/approval-doc-status';
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    
+
     // Get query parameters
     const product_name = searchParams.get('product_name');
     const category = searchParams.get('category');
@@ -19,6 +19,10 @@ export async function GET(request: NextRequest) {
     const sort_order = searchParams.get('sort_order') === 'asc' ? 'ASC' : 'DESC';
     const page = parseInt(searchParams.get('page') || '1');
     const page_size = parseInt(searchParams.get('page_size') || '20');
+
+    if (budget_year && !/^\d{4}$/.test(budget_year)) {
+      return apiError('ปีงบประมาณไม่ถูกต้อง', 400);
+    }
 
     const whereClauses: string[] = [];
     const params: unknown[] = [];
@@ -115,12 +119,18 @@ export async function GET(request: NextRequest) {
 
     const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
+    const hasPagination = searchParams.has('page') || searchParams.has('page_size');
+    const currentPage = page > 0 ? page : 1;
+    const currentPageSize = page_size > 0 ? page_size : 20;
+    const pageSql = hasPagination ? `LIMIT $${params.length + 1} OFFSET $${params.length + 2}` : '';
+    const pageParams = hasPagination ? [...params, currentPageSize, (currentPage - 1) * currentPageSize] : params;
+
     const mainQuery = `
-      SELECT 
+      SELECT
         pa.id,
         pa.approve_code,
         pa.doc_no,
-        pa.doc_date,
+        to_char(pa.doc_date, 'YYYY-MM-DD') AS doc_date,
         pa.budget_year,
         pa.seller_id,
         COALESCE(pa.is_inspection, false) AS is_inspection,
@@ -137,19 +147,10 @@ export async function GET(request: NextRequest) {
         pa.version,
         STRING_AGG(DISTINCT COALESCE(pad.requesting_dept_text, ''), ', ') FILTER (WHERE COALESCE(pad.requesting_dept_text, '') <> '') AS department,
         MAX(purchase_department_summary.purchase_department) as purchase_department,
-        COALESCE(MAX(total_detail_counts.item_count), 0) as item_count
+        COUNT(pad.id)::int as item_count
       FROM public.purchase_approval pa
       LEFT JOIN public.approval_doc_status ads ON ads.code = pa.status AND ads.is_active = true
       LEFT JOIN public.purchase_approval_detail pad ON pad.purchase_approval_id = pa.id
-      LEFT JOIN public.product p ON p.code = pad.product_code
-      LEFT JOIN public.department purchase_pd ON purchase_pd.id = p.purchase_department_id
-      LEFT JOIN (
-        SELECT
-          purchase_approval_id,
-          COUNT(*)::int AS item_count
-        FROM public.purchase_approval_detail
-        GROUP BY purchase_approval_id
-      ) total_detail_counts ON total_detail_counts.purchase_approval_id = pa.id
       LEFT JOIN (
         SELECT DISTINCT ON (pad_first.purchase_approval_id)
           pad_first.purchase_approval_id,
@@ -162,13 +163,14 @@ export async function GET(request: NextRequest) {
       ${whereSql}
       GROUP BY pa.id, pa.approve_code, pa.doc_no, pa.doc_date, pa.budget_year, pa.seller_id, pa.is_inspection, ads.status, pa.status, pa.total_amount, pa.total_items,
                pa.prepared_by, pa.approved_by, pa.approved_at, pa.notes, pa.created_at, pa.updated_at, pa.version
-      ORDER BY ${safeOrderField} ${sort_order}
+      ORDER BY ${safeOrderField} ${sort_order}, pa.id ${sort_order}
+      ${pageSql}
     `;
 
     const subItemsQuery = `
-      SELECT 
+      SELECT
         pad.id,
-        pa.id as purchase_approval_id,
+        pad.purchase_approval_id,
         pa.approve_code,
         pad.purchase_plan_id,
         pad.usage_plan_flag,
@@ -182,13 +184,13 @@ export async function GET(request: NextRequest) {
         pad.created_at as detail_created_at,
         pad.updated_at as detail_updated_at,
         pad.version as detail_version,
-        COALESCE(pad.product_name, pp.product_name, p.name) AS product_name,
-        COALESCE(pad.product_code, pp.product_code, p.code) AS product_code,
+        COALESCE(pad.product_name, p.name) AS product_name,
+        COALESCE(pad.product_code, p.code) AS product_code,
         category_master.category_code AS category_code,
-        COALESCE(category_master.category, pp.category, p.category) AS category,
-        COALESCE(pp.product_type, p.type) AS product_type,
-        COALESCE(pp.product_subtype, p.subtype) AS product_subtype,
-        COALESCE(pad.approved_quantity, pad.proposed_quantity, pp.purchase_qty, 0)::int AS requested_quantity,
+        COALESCE(category_master.category, p.category) AS category,
+        p.type AS product_type,
+        p.subtype AS product_subtype,
+        COALESCE(pad.approved_quantity, pad.proposed_quantity, 0)::int AS requested_quantity,
         p.unit AS unit,
         COALESCE(
           pad.cal_unit_price,
@@ -203,82 +205,51 @@ export async function GET(request: NextRequest) {
           END
         )::float8 AS price_per_unit,
         COALESCE(pad.proposed_amount, pad.approved_amount, 0)::float8 as total_value,
-        pa.budget_year as plan_budget_year,
-        pp.requesting_dept as usage_plan_dept,
-        pp.purchase_qty,
-        ROUND(
-          COALESCE(pp.purchase_qty, 0)::numeric * COALESCE(
-            pad.cal_unit_price,
-            CASE
-              WHEN COALESCE(pad.approved_quantity, pad.proposed_quantity, 0) > 0
-                THEN ROUND(
-                  COALESCE(pad.proposed_amount, pad.approved_amount, 0)::numeric
-                  / COALESCE(pad.approved_quantity, pad.proposed_quantity, 0),
-                  2
-                )
-              ELSE 0
-            END
-          ),
-          2
-        )::float8 AS purchase_value
-      FROM public.purchase_approval pa
-      LEFT JOIN public.purchase_approval_detail pad ON pad.purchase_approval_id = pa.id
-      LEFT JOIN public.purchase_plan pp
-        ON pp.product_code = pad.product_code
-       AND pp.budget_year = COALESCE(pad.budget_year, pa.budget_year)
-       AND pp.usage_plan_flag = CASE WHEN COALESCE(pad.usage_plan_flag, 'ในแผน') = 'นอกแผน' THEN 'นอกแผน' ELSE 'ในแผน' END
+        COALESCE(pad.budget_year, pa.budget_year) as plan_budget_year,
+        pad.requesting_dept_text as usage_plan_dept
+      FROM public.purchase_approval_detail pad
+      INNER JOIN public.purchase_approval pa ON pa.id = pad.purchase_approval_id
       LEFT JOIN public.product p ON p.code = pad.product_code
       LEFT JOIN LATERAL (
         SELECT c.category_code, c.category
         FROM public.category c
-        WHERE c.category = COALESCE(pp.category, p.category)
+        WHERE c.category = p.category
           AND COALESCE(c.category_code, '') <> ''
         ORDER BY c.category_code ASC
         LIMIT 1
       ) category_master ON true
-      ORDER BY pa.approve_code, pad.line_number
+      WHERE pad.purchase_approval_id = ANY($1::bigint[])
+      ORDER BY pad.purchase_approval_id, pad.line_number
     `;
-    
-    const [mainResult, subItemsResult] = await Promise.all([
-      pgQuery(mainQuery, params),
-      pgQuery(subItemsQuery, [])
+
+    const [mainResult, countResult] = await Promise.all([
+      pgQuery(mainQuery, pageParams),
+      pgQuery(`SELECT COUNT(*)::int AS count FROM public.purchase_approval pa ${whereSql}`, params),
     ]);
+    const subItemsResult = await pgQuery(subItemsQuery, [mainResult.rows.map((approval) => approval.id)]);
 
-    // Group sub-items by approve_code
     const subItemsByApproval = subItemsResult.rows.reduce((acc, item) => {
-      if (!acc[item.approve_code]) {
-        acc[item.approve_code] = [];
-      }
-      acc[item.approve_code].push(item);
+      (acc[item.purchase_approval_id] ??= []).push(item);
       return acc;
-    }, {} as Record<string, any[]>);
+    }, {} as Record<number, any[]>);
 
-    // Combine main approvals with their sub-items
     const items = mainResult.rows.map(approval => ({
       ...approval,
-      sub_items: subItemsByApproval[approval.approve_code] || []
+      sub_items: subItemsByApproval[approval.id] || []
     }));
+    const totalCount = countResult.rows[0]?.count || 0;
 
-    // Handle pagination
-    const hasPagination = searchParams.has('page') || searchParams.has('page_size');
-    
     if (!hasPagination) {
-      return apiSuccess(items, undefined, items.length, 200);
+      return apiSuccess(items, undefined, totalCount, 200);
     }
 
-    const currentPage = page > 0 ? page : 1;
-    const currentPageSize = page_size > 0 ? page_size : 20;
-    const skip = (currentPage - 1) * currentPageSize;
-    
-    const paginatedItems = items.slice(skip, skip + currentPageSize);
-
-    return apiSuccess(paginatedItems, undefined, items.length, 200, { 
-      page: currentPage, 
-      page_size: currentPageSize 
+    return apiSuccess(items, undefined, totalCount, 200, {
+      page: currentPage,
+      page_size: currentPageSize
     });
 
   } catch (error) {
     console.error('Error fetching purchase approvals grouped:', error);
-    return apiError(`Failed to fetch purchase approvals: ${error}`);
+    return apiError('Failed to fetch purchase approvals');
   }
 }

@@ -1,14 +1,10 @@
 ﻿import { NextRequest } from 'next/server';
 import { pgPool, pgQuery } from '@/lib/pg';
 import { apiError, apiSuccess } from '@/lib/api-response';
+import { applyLotDeltas, buildDocNo, InventoryIssueRuleError, knownInventoryError, type LotDelta } from '@/lib/inventory-issue';
+import { invalidateCaches } from '@/lib/redis';
 import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { createInventoryReceiptSchema, inventoryReceiptQuerySchema } from '@/lib/validation/schemas';
-
-const RECEIPT_PREFIX = 'RCV';
-
-function buildReceiptNo() {
-  return `${RECEIPT_PREFIX}-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}`;
-}
 
 export async function GET(request: NextRequest) {
   try {
@@ -105,6 +101,8 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   const client = await pgPool.connect();
+  const query = (text: string, params?: unknown[]) => client.query(text, params);
+  let inTransaction = false;
 
   try {
     const body = await request.json();
@@ -116,8 +114,12 @@ export async function POST(request: NextRequest) {
     const { receipt_type, receipt_date, delivery_note_no, note, items } = validation.data;
 
     await client.query('BEGIN');
+    inTransaction = true;
 
-    const receiptNo = buildReceiptNo();
+    const nextIdResult = await client.query<{ id: number }>(
+      `SELECT nextval(pg_get_serial_sequence('public.inventory_receipt', 'id'))::int AS id`
+    );
+    const receiptId = nextIdResult.rows[0].id;
     const receiptInsert = await client.query<{
       id: number;
       receipt_no: string;
@@ -126,11 +128,13 @@ export async function POST(request: NextRequest) {
       delivery_note_no: string | null;
     }>(
       `INSERT INTO public.inventory_receipt
-         (receipt_no, receipt_type, receipt_date, delivery_note_no, note)
-       VALUES ($1, $2, $3, $4, $5)
+         (id, receipt_no, receipt_type, receipt_date, delivery_note_no, note)
+       OVERRIDING SYSTEM VALUE
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, receipt_no, receipt_type, receipt_date::text, delivery_note_no`,
       [
-        receiptNo,
+        receiptId,
+        buildDocNo('RCV', new Date(), receiptId),
         receipt_type,
         receipt_date,
         receipt_type === 'DELIVERY_NOTE' ? delivery_note_no?.trim() ?? null : null,
@@ -140,6 +144,7 @@ export async function POST(request: NextRequest) {
 
     const receipt = receiptInsert.rows[0];
 
+    const deltas: LotDelta[] = [];
     for (const item of items) {
       const productResult = await client.query<{
         id: number;
@@ -156,7 +161,7 @@ export async function POST(request: NextRequest) {
 
       const product = productResult.rows[0];
       if (!product) {
-        throw new Error(`Product code not found: ${item.product_code}`);
+        throw new InventoryIssueRuleError(`Product code not found: ${item.product_code}`);
       }
 
       const qty = Number(item.received_qty);
@@ -177,25 +182,13 @@ export async function POST(request: NextRequest) {
         ]
       );
 
-      await client.query(
-        `INSERT INTO public.inventory_stock_lot
-           (product_id, lot_no, qty_on_hand, total_value)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (product_id, lot_no)
-         DO UPDATE SET
-           qty_on_hand = public.inventory_stock_lot.qty_on_hand + EXCLUDED.qty_on_hand,
-           total_value = public.inventory_stock_lot.total_value + EXCLUDED.total_value,
-           updated_at = now()`,
-        [
-          product.id,
-          item.lot_no.trim(),
-          qty,
-          totalPrice,
-        ]
-      );
+      deltas.push({ product_id: product.id, lot_no: item.lot_no.trim(), qty_delta: qty, value_delta: totalPrice });
     }
 
+    await applyLotDeltas(query, deltas);
     await client.query('COMMIT');
+    inTransaction = false;
+    await invalidateCaches();
 
     return apiSuccess({
       id: receipt.id,
@@ -205,9 +198,13 @@ export async function POST(request: NextRequest) {
       delivery_note_no: receipt.delivery_note_no,
     }, 'Inventory receipt created successfully', undefined, 201);
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (inTransaction) await client.query('ROLLBACK');
     console.error('Error creating inventory receipt:', error);
-    return apiError(error instanceof Error ? error.message : 'Failed to create inventory receipt');
+    const known = knownInventoryError(error);
+    return apiError(
+      known?.message ?? (error instanceof Error ? error.message : 'Failed to create inventory receipt'),
+      known?.status ?? 500
+    );
   } finally {
     client.release();
   }

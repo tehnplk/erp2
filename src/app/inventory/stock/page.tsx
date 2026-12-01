@@ -7,6 +7,7 @@ import { InventoryBreadcrumbs } from '../_components/inventory-breadcrumbs';
 import { SortableHeader } from '../_components/sortable-header';
 import { formatBaht } from '@/lib/format-baht';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
+import { localDateString } from '@/lib/purchase-approval';
 
 type StockRow = {
   product_id: number;
@@ -39,7 +40,6 @@ type StockMovementRow = {
   qty: number;
   value: number;
   balance: number;
-  has_issue_history: boolean;
 };
 
 type IssueDetailResponse = {
@@ -62,7 +62,6 @@ type ReceiptItemEditorState = {
   received_qty: string;
   total_price: string;
   product_id: number;
-  has_issue_history: boolean;
 };
 
 type StockResponse = {
@@ -131,7 +130,7 @@ function toggleSort(currentKey: string, currentOrder: SortOrder, nextKey: string
 }
 
 export default function InventoryStockPage() {
-  const { canCreate, canEdit, canDelete } = useAllowedActions('/inventory/stock');
+  const { canCreate, canEdit, canDelete } = useAllowedActions('/inventory');
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
   const [search, setSearch] = useState('');
@@ -159,7 +158,7 @@ export default function InventoryStockPage() {
   const [lotEditorMessage, setLotEditorMessage] = useState('');
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [receiptType, setReceiptType] = useState<'OPENING_BALANCE' | 'DELIVERY_NOTE'>('OPENING_BALANCE');
-  const [receiptDate, setReceiptDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [receiptDate, setReceiptDate] = useState(() => localDateString(new Date()));
   const [deliveryNoteNo, setDeliveryNoteNo] = useState('');
   const [receiptNote, setReceiptNote] = useState('');
   const [receiptItems, setReceiptItems] = useState<ReceiptFormItem[]>([]);
@@ -353,7 +352,7 @@ export default function InventoryStockPage() {
     if (!canCreate) return;
     setReceiptMessage('');
     setReceiptType('OPENING_BALANCE');
-    setReceiptDate(new Date().toISOString().slice(0, 10));
+    setReceiptDate(localDateString(new Date()));
     setDeliveryNoteNo('');
     setReceiptNote('');
     setReceiptItems([]);
@@ -430,7 +429,6 @@ export default function InventoryStockPage() {
       received_qty: String(movement.qty),
       total_price: String(movement.value),
       product_id: product.product_id,
-      has_issue_history: movement.has_issue_history,
     });
   };
 
@@ -447,8 +445,8 @@ export default function InventoryStockPage() {
   };
 
   // An issue line is changed by re-saving its whole issue through PUT /api/inventory/issues/:id,
-  // which returns the old quantities to stock and re-checks the quota. Removing the last line
-  // deletes the issue.
+  // which only re-prices and quota-checks the lines that changed. Removing the last line deletes
+  // the issue.
   const saveIssueLines = async (
     movement: StockMovementRow,
     nextQty: (item: IssueDetailResponse['items'][number]) => number | null
@@ -490,11 +488,14 @@ export default function InventoryStockPage() {
       text: `${product.product_code} / LOT ${movement.lot_no} (${movement.department_name || '-'})`,
       input: 'number',
       inputValue: String(movement.qty),
-      inputAttributes: { min: '1', step: '1' },
+      inputAttributes: { min: '0.01', step: '0.01' },
       showCancelButton: true,
       confirmButtonText: 'บันทึก',
       cancelButtonText: 'ยกเลิก',
-      inputValidator: (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? null : 'จำนวนต้องเป็นจำนวนเต็มมากกว่า 0'),
+      inputValidator: (value) =>
+        /^\d+(\.\d{1,2})?$/.test(value.trim()) && Number(value) > 0
+          ? null
+          : 'จำนวนต้องมากกว่า 0 และมีทศนิยมไม่เกิน 2 ตำแหน่ง',
     });
     if (!input.isConfirmed) return;
 
@@ -538,10 +539,6 @@ export default function InventoryStockPage() {
   const handleLotEditorSubmit = async () => {
     if (!canEdit) return;
     if (!lotEditor) return;
-    if (lotEditor.has_issue_history) {
-      setLotEditorMessage('LOT นี้มีการเบิกจ่ายไปแล้ว กรุณาลบใบเบิกจ่ายเพื่อคืนสินค้าเข้าคลังก่อนแก้ไข LOT นี้');
-      return;
-    }
     if (!lotEditor.lot_no.trim()) {
       setLotEditorMessage('กรุณากรอก LOT');
       return;
@@ -607,14 +604,6 @@ export default function InventoryStockPage() {
       total_received_qty: movement.qty,
       unit: product.unit,
     };
-    if (movement.has_issue_history) {
-      await Swal.fire({
-        icon: 'warning',
-        title: 'ไม่สามารถลบ LOT นี้ได้',
-        text: 'LOT นี้มีการเบิกจ่ายไปแล้ว กรุณาลบใบเบิกจ่ายเพื่อคืนสินค้าเข้าคลังก่อนลบ LOT นี้',
-      });
-      return;
-    }
 
     const confirmation = await Swal.fire({
       icon: 'warning',
@@ -977,7 +966,6 @@ export default function InventoryStockPage() {
                     ) : (
                       historyRows.map((movement) => {
                         const isReceipt = movement.kind === 'RECEIPT';
-                        const lockedReceipt = isReceipt && movement.has_issue_history;
                         return (
                           <tr key={`${movement.kind}-${movement.line_id}`} className="hover:bg-sky-100/60">
                             <td className="whitespace-nowrap px-3 py-2 text-sky-900">{formatDate(movement.doc_date)}</td>
@@ -1004,8 +992,8 @@ export default function InventoryStockPage() {
                                   type="button"
                                   onClick={() => (isReceipt ? openLotEditor(movement, historyProduct) : void handleEditIssueLine(movement, historyProduct))}
                                   aria-label={`แก้ไข ${movement.doc_no} ${movement.lot_no}`}
-                                  title={lockedReceipt ? 'LOT นี้มีการเบิกจ่ายแล้ว ต้องลบรายการจ่ายก่อนจึงจะแก้ไขได้' : 'แก้ไข'}
-                                  disabled={lockedReceipt || !canEdit}
+                                  title="แก้ไข"
+                                  disabled={!canEdit}
                                   className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-sky-300 text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300 disabled:hover:bg-transparent"
                                 >
                                   <Pencil className="h-3.5 w-3.5" />
@@ -1014,8 +1002,8 @@ export default function InventoryStockPage() {
                                   type="button"
                                   onClick={() => void (isReceipt ? handleDeleteLotReceiptItem(movement, historyProduct) : handleDeleteIssueLine(movement, historyProduct))}
                                   aria-label={`ลบ ${movement.doc_no} ${movement.lot_no}`}
-                                  title={lockedReceipt ? 'LOT นี้มีการเบิกจ่ายแล้ว ต้องลบรายการจ่ายก่อนจึงจะลบได้' : 'ลบ'}
-                                  disabled={lockedReceipt || !canDelete}
+                                  title="ลบ"
+                                  disabled={!canDelete}
                                   className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-300 text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300 disabled:hover:bg-transparent"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />

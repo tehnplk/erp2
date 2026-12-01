@@ -188,9 +188,13 @@ export default function CategoriesPage() {
       
       if (response.ok) {
         fetchCategories();
+      } else {
+        const errorData = await response.json().catch(() => null);
+        await Swal.fire('เกิดข้อผิดพลาด', errorData?.error || 'เกิดข้อผิดพลาดในการลบหมวดหมู่', 'error');
       }
     } catch (error) {
       console.error('Error deleting category:', error);
+      await Swal.fire('เกิดข้อผิดพลาด', 'เกิดข้อผิดพลาดในการลบหมวดหมู่', 'error');
     }
   };
 
@@ -234,9 +238,9 @@ export default function CategoriesPage() {
           setToast({ ...toast, visible: false });
         }, 3000);
       } else {
-        // Show error toast
+        const errorData = await response.json().catch(() => null);
         setToast({
-          message: 'เกิดข้อผิดพลาดในการบันทึกข้อมูล',
+          message: errorData?.error || 'เกิดข้อผิดพลาดในการบันทึกข้อมูล',
           type: 'error',
           visible: true
         });
@@ -313,9 +317,9 @@ export default function CategoriesPage() {
           setToast({ ...toast, visible: false });
         }, 3000);
       } else {
-        // Show error toast
+        const errorData = await response.json().catch(() => null);
         setToast({
-          message: 'เกิดข้อผิดพลาดในการเพิ่มหมวดหมู่',
+          message: errorData?.error || 'เกิดข้อผิดพลาดในการเพิ่มหมวดหมู่',
           type: 'error',
           visible: true
         });

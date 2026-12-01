@@ -1,7 +1,8 @@
 import { NextRequest } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { apiSuccess, apiError, apiConflict } from '@/lib/api-response';
-import { cacheGet, cacheSet, cacheDelByPattern } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateCaches } from '@/lib/redis';
+import { isUniqueViolation } from '@/lib/db-errors';
 import { validateRequest, validateQuery } from '@/lib/validation/validate';
 import { createSellerSchema, sellerQuerySchema } from '@/lib/validation/schemas';
 import { runListQuery } from '@/lib/list-query';
@@ -85,10 +86,13 @@ export async function POST(request: NextRequest) {
       ]
     );
 
-    await cacheDelByPattern('erp:sellers:list:*');
+    await invalidateCaches();
 
     return apiSuccess(result.rows[0], 'Seller created successfully', undefined, 201);
   } catch (error) {
+    if (isUniqueViolation(error)) {
+      return apiConflict('Seller with this code already exists');
+    }
     console.error('Error creating seller:', error);
     return apiError('Failed to create seller');
   }

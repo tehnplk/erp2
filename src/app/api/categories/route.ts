@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { apiSuccess, apiError } from '@/lib/api-response';
-import { cacheGet, cacheSet, cacheDelByPattern } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateCaches } from '@/lib/redis';
 import { validateRequest, validateQuery } from '@/lib/validation/validate';
 import { createCategorySchema, categoryQuerySchema } from '@/lib/validation/schemas';
 import { runListQuery } from '@/lib/list-query';
@@ -67,6 +67,11 @@ export async function POST(request: NextRequest) {
       return validation.error;
     }
 
+    const duplicateCode = await pgQuery('SELECT 1 FROM public.category WHERE category_code = $1 LIMIT 1', [validation.data.category_code]);
+    if (duplicateCode.rows.length > 0) {
+      return apiError('รหัสหมวดหมู่นี้ถูกใช้งานแล้ว', 409);
+    }
+
     const result = await pgQuery(
       `INSERT INTO public.category (category_code, category, type, subtype, is_active)
        VALUES ($1, $2, $3, $4, $5)
@@ -74,9 +79,7 @@ export async function POST(request: NextRequest) {
       [validation.data.category_code, validation.data.category, validation.data.type, validation.data.subtype, validation.data.is_active ?? true]
     );
 
-    await cacheDelByPattern('erp:categories:list:*');
-    await cacheDelByPattern('erp:categories:filters');
-    await cacheDelByPattern('erp:usage_plans:filters*');
+    await invalidateCaches();
 
     return apiSuccess(result.rows[0], 'Category created successfully', undefined, 201);
   } catch (error) {

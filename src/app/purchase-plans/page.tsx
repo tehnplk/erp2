@@ -1071,11 +1071,12 @@ function PurchasePlansPageContent() {
       if (categoryFilter) params.append('category', categoryFilter);
       if (typeFilter) params.append('product_type', typeFilter);
       if (subtypeFilter) params.append('product_subtype', subtypeFilter);
+      if (usagePlanFlagFilter) params.append('usage_plan_flag', usagePlanFlagFilter);
+      if (purchaseDepartmentFilter) params.append('purchase_department', purchaseDepartmentFilter);
       if (requestingDeptFilter) params.append('requesting_dept', requestingDeptFilter);
       if (budgetYearFilter) params.append('budget_year', budgetYearFilter);
       params.append('order_by', sortBy);
       params.append('sort_order', sortOrder);
-      params.append('export', 'all'); // Get all records for export
 
       const response = await fetch(`/api/purchase-plans?${params.toString()}`);
       if (!response.ok) {
@@ -1105,21 +1106,22 @@ function PurchasePlansPageContent() {
         'รวมมูลค่าซื้อ'
       ];
       
+      const csvCell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
       const csvContent = [
-        headers.join(','),
+        headers.map(csvCell).join(','),
         ...exportData.map((row: any) => [
           row.budget_year || '',
-          `"${row.product_code || ''}"`,
-          `"${row.product_name || ''}"`,
-          `"${[row.purchase_department_code || '', row.purchase_department_name || ''].filter(Boolean).join(' - ') || '-'}"`,
-          `"${row.usage_plan_flag || 'ในแผน'}"`,
+          row.product_code || '',
+          row.product_name || '',
+          [row.purchase_department_code || '', row.purchase_department_name || ''].filter(Boolean).join(' - ') || '-',
+          row.usage_plan_flag || 'ในแผน',
           row.approved_quota || '',
           row.inventory_qty || '',
           row.purchased_qty || '',
           row.purchase_qty || '',
           row.unit_price || '',
           row.purchase_value || '',
-        ].join(','))
+        ].map(csvCell).join(','))
       ].join('\n');
 
       // Create and download file

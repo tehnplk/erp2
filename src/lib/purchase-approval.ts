@@ -14,7 +14,12 @@ export const APPROVAL_STATUS = {
   DRAFT: 'DRAFT',
   PENDING: 'PENDING',
   APPROVED: 'APPROVED',
+  REJECTED: 'REJECTED',
+  CANCELLED: 'CANCELLED',
 } as const;
+
+// The purchase_plan view does not count these documents, so their quota is free for others.
+const QUOTA_RELEASING_STATUSES = new Set<string>([APPROVAL_STATUS.REJECTED, APPROVAL_STATUS.CANCELLED]);
 
 export class PurchaseApprovalError extends Error {
   status: number;
@@ -35,9 +40,22 @@ export const findApprovalDocStatus = (statuses: ApprovalDocStatusRow[], value?: 
 
 export type ApprovalStatusFields = {
   status: string;
-  approved_by?: string;
-  approved_at?: Date;
+  approved_by?: string | null;
+  approved_at?: Date | null;
   pending_note?: unknown;
+};
+
+const statusOfCode = (statuses: ApprovalDocStatusRow[], code: string | null) =>
+  statuses.find((item) => item.code === code)?.status ?? null;
+
+export const reactivatesApproval = (
+  statuses: ApprovalDocStatusRow[],
+  currentCode: string | null,
+  requested: string | null | undefined
+) => {
+  const current = statusOfCode(statuses, currentCode);
+  const target = findApprovalDocStatus(statuses, requested)?.status;
+  return Boolean(current && target && QUOTA_RELEASING_STATUSES.has(current) && !QUOTA_RELEASING_STATUSES.has(target));
 };
 
 export const approvalStatusFields = (
@@ -56,6 +74,10 @@ export const approvalStatusFields = (
     if (options.actor) {
       fields.approved_by = options.actor;
     }
+  }
+  if (target.status !== APPROVAL_STATUS.APPROVED && statusOfCode(statuses, options.currentCode) === APPROVAL_STATUS.APPROVED) {
+    fields.approved_by = null;
+    fields.approved_at = null;
   }
   if (target.status === APPROVAL_STATUS.PENDING && options.pendingNote !== undefined) {
     fields.pending_note = options.pendingNote;
@@ -92,13 +114,32 @@ export const localDateString = (now: Date) => {
   return `${year}-${month}-${day}`;
 };
 
+// node-pg serialises a `date` column as a timestamp at Bangkok midnight, so read it back in Bangkok.
+export const toDateOnly = (value: string) => {
+  const plain = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const date = new Date(plain ? `${value}T00:00:00+07:00` : value);
+  if (Number.isNaN(date.getTime())) return null;
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(date);
+  return plain && day !== value ? null : day;
+};
+
+export const pgConflictMessage = (error: unknown) => {
+  const { code, detail, message } = (error ?? {}) as { code?: string; detail?: string; message?: string };
+  if (code === '23505') {
+    return detail?.includes('approve_code') ? 'รหัสอนุมัตินี้มีอยู่แล้ว กรุณาใช้รหัสอื่น' : 'ข้อมูลซ้ำกับรายการที่มีอยู่แล้ว';
+  }
+  if (code === '23503') {
+    return message?.startsWith('update or delete')
+      ? 'ไม่สามารถลบหรือแก้ไขได้ เนื่องจากมีข้อมูลอื่นอ้างอิงรายการนี้อยู่ (เช่น การรับเข้าคลัง)'
+      : 'ข้อมูลอ้างอิงไม่ถูกต้อง (เช่น ผู้ขายหรือสินค้าไม่มีในระบบ)';
+  }
+  return null;
+};
+
 export type ApprovalHeaderInput = {
   approve_code?: string;
   doc_no?: string;
-  status?: string;
   prepared_by?: string;
-  approved_by?: string;
-  approved_at?: string;
   notes?: string;
   created_by?: string;
   updated_by?: string;
@@ -106,9 +147,9 @@ export type ApprovalHeaderInput = {
 
 export type ApprovalLineInput = {
   product_code?: string;
-  product_name?: string;
-  requesting_dept_text?: string;
-  purchase_department_name?: string;
+  product_name?: string | null;
+  requesting_dept_text?: string | null;
+  purchase_department_name?: string | null;
   usage_plan_flag?: string;
   budget_year?: number;
   line_number?: number;
@@ -143,7 +184,9 @@ type ProductMeta = {
 const DEFAULT_DOC_NO = 'พล. 0733.301/พิเศษ';
 const DOC_SEQ_LOCK_KEY = 'public.purchase_approval.doc_seq';
 
-const lineQuantity = (line: ApprovalLineInput) => Number(line.proposed_quantity ?? line.approved_quantity ?? 0);
+// A line stands for the larger of its proposed and approved quantity, so neither can slip past the quota.
+export const lineQuantity = (line: Pick<ApprovalLineInput, 'proposed_quantity' | 'approved_quantity'>) =>
+  Math.max(Number(line.proposed_quantity ?? 0), Number(line.approved_quantity ?? 0));
 const lineAmount = (line: ApprovalLineInput) => Number(line.proposed_amount ?? line.approved_amount ?? 0);
 const lineBudgetYear = (line: ApprovalLineInput, budgetYear: number) => Number(line.budget_year || budgetYear);
 
@@ -238,10 +281,26 @@ const assertWithinQuota = async (query: PurchaseApprovalQuery, details: Approval
   }
 };
 
+// Run inside the transaction that changes the status, so the lock serialises it with document creation.
+export async function assertApprovalWithinQuota(query: PurchaseApprovalQuery, approvalId: number) {
+  await query('SELECT pg_advisory_xact_lock(hashtext($1))', [DOC_SEQ_LOCK_KEY]);
+  const lines = await query(
+    `SELECT pad.product_code, COALESCE(pad.budget_year, pa.budget_year) AS budget_year, pad.usage_plan_flag,
+            pad.proposed_quantity, pad.approved_quantity
+     FROM public.purchase_approval_detail pad
+     INNER JOIN public.purchase_approval pa ON pa.id = pad.purchase_approval_id
+     WHERE pad.purchase_approval_id = $1`,
+    [approvalId]
+  );
+  if (lines.rows.length > 0) {
+    await assertWithinQuota(query, lines.rows, 0);
+  }
+}
+
 export async function createApprovalDocument(query: PurchaseApprovalQuery, input: CreateApprovalDocumentInput) {
   const { header, details, docDate, budgetYear, statuses, actor, now } = input;
 
-  const statusFields = approvalStatusFields(statuses, header.status || APPROVAL_STATUS.DRAFT, {
+  const statusFields = approvalStatusFields(statuses, APPROVAL_STATUS.DRAFT, {
     currentCode: null,
     actor,
     now,
@@ -281,8 +340,8 @@ export async function createApprovalDocument(query: PurchaseApprovalQuery, input
       budgetYear,
       statusFields.status,
       suppliedActor(header.prepared_by) ?? createdBy,
-      header.approved_by || statusFields.approved_by || null,
-      header.approved_at || statusFields.approved_at || null,
+      null,
+      null,
       header.notes || null,
       createdBy,
       suppliedActor(header.updated_by) ?? createdBy,
@@ -315,10 +374,10 @@ export async function createApprovalDocument(query: PurchaseApprovalQuery, input
       [
         purchaseApprovalId,
         productMeta.code,
-        detail.product_name || productMeta.name || null,
-        detail.requesting_dept_text || null,
+        detail.product_name || productMeta.name || '',
+        detail.requesting_dept_text || '',
         productMeta.purchase_department_id,
-        detail.purchase_department_name || productMeta.purchase_department_name || null,
+        detail.purchase_department_name || productMeta.purchase_department_name || '',
         detail.usage_plan_flag || 'ในแผน',
         lineBudgetYear(detail, budgetYear),
         detail.line_number || i + 1,

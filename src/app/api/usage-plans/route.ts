@@ -4,9 +4,16 @@ import { pgPool, pgQuery } from '@/lib/pg';
 import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { usage_plan_query_schema, create_usage_plan_schema } from '@/lib/validation/schemas';
 import { getConfiguredBudgetYear } from '@/lib/budget-year';
-import { normalizePurchasePlanFlag, usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
-import { USAGE_PLAN_LIMIT_MESSAGE, checkProductsAllowPlanFlag, claimUsagePlanSequence } from '@/lib/usage-plan';
-import { forbidOtherDepartment, invalidateUsagePlanCaches, requireUsagePlanActor } from '@/lib/usage-plan-server';
+import { normalizePurchasePlanFlag, purchasePlanFlagSql } from '@/lib/purchase-plan';
+import { invalidateCaches } from '@/lib/redis';
+import {
+  USAGE_PLAN_COLUMNS_SQL,
+  USAGE_PLAN_FROM_SQL,
+  USAGE_PLAN_LIMIT_MESSAGE,
+  checkPlannableProducts,
+  claimUsagePlanSequence,
+} from '@/lib/usage-plan';
+import { forbidOtherDepartment, requireUsagePlanActor } from '@/lib/usage-plan-server';
 
 export async function GET(request: NextRequest) {
   try {
@@ -64,14 +71,14 @@ export async function GET(request: NextRequest) {
       whereClauses.push(`up.requesting_dept_code = $${params.length}`);
     }
 
-    if (budget_year) {
-      params.push(parseInt(budget_year, 10));
+    if (typeof budget_year === 'number') {
+      params.push(budget_year);
       whereClauses.push(`up.budget_year = $${params.length}`);
     }
 
     if (plan_flag) {
       params.push(plan_flag);
-      whereClauses.push(`COALESCE(up.plan_flag, 'ในแผน') = $${params.length}`);
+      whereClauses.push(`${purchasePlanFlagSql('up.plan_flag')} = $${params.length}`);
     }
 
     // Exact match: the page sends dropdown values, and a substring match on 'ยา' also caught 'วัสดุวิทยาศาสตร์การแพทย์'.
@@ -89,35 +96,9 @@ export async function GET(request: NextRequest) {
 
     const hasPagination = validatedPage !== undefined || validatedPageSize !== undefined;
 
-    const usagePlanFromSql = `
-      FROM public.usage_plan up
-      LEFT JOIN public.product p ON p.code = up.product_code
-      LEFT JOIN public.department d ON d.department_code = up.requesting_dept_code
-      ${whereSql}
-    `;
-
-    const usagePlanSelect = `
-      SELECT
-        up.id,
-        up.product_code,
-        p.name AS product_name,
-        p.category,
-        p.type,
-        p.subtype,
-        up.requested_amount::float8 AS requested_amount,
-        p.unit,
-        COALESCE(p.cost_price, 0)::float8 AS price_per_unit,
-        up.requesting_dept_code,
-        COALESCE(d.name, up.requesting_dept_code) AS requesting_dept,
-        COALESCE(up.plan_flag, 'ในแผน') AS plan_flag,
-        up.approved_quota::float8 AS approved_quota,
-        up.budget_year,
-        up.sequence_no,
-        up.created_at,
-        up.updated_at,
-        ${usagePlanHasPurchaseApprovalSql('up')} AS has_purchase_approval
-      ${usagePlanFromSql}
-    `;
+    const usagePlanFromSql = `${USAGE_PLAN_FROM_SQL} ${whereSql}`;
+    const usagePlanSelect = `SELECT ${USAGE_PLAN_COLUMNS_SQL} ${usagePlanFromSql}`;
+    const orderBySql = `ORDER BY ${safeOrderField} ${orderDirection} NULLS LAST, up.id ${orderDirection}`;
 
     const summarySql = `
       SELECT
@@ -129,7 +110,7 @@ export async function GET(request: NextRequest) {
 
     if (!hasPagination) {
       const [usagePlansResult, totalCountResult] = await Promise.all([
-        pgQuery(`${usagePlanSelect} ORDER BY ${safeOrderField} ${orderDirection} NULLS LAST`, params),
+        pgQuery(`${usagePlanSelect} ${orderBySql}`, params),
         pgQuery(`SELECT COUNT(*)::int AS count ${usagePlanFromSql}`, params),
       ]);
 
@@ -149,7 +130,7 @@ export async function GET(request: NextRequest) {
 
     const [usagePlansResult, totalCountResult, summaryResult] = await Promise.all([
       pgQuery(
-        `${usagePlanSelect} ORDER BY ${safeOrderField} ${orderDirection} NULLS LAST LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        `${usagePlanSelect} ${orderBySql} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         paginatedParams
       ),
       pgQuery(`SELECT COUNT(*)::int AS count ${usagePlanFromSql}`, params),
@@ -188,24 +169,16 @@ export async function POST(request: NextRequest) {
       return validation.error;
     }
 
-    const usagePlanData = validation.data as {
-      product_code?: string | null;
-      requested_amount?: number | null;
-      requesting_dept_code?: string | null;
-      plan_flag?: 'ในแผน' | 'นอกแผน';
-      approved_quota?: number | null;
-      budget_year?: number | null;
-      sequence_no?: number | null;
-    };
-    const productCode = usagePlanData.product_code || null;
-    const requestingDeptCode = usagePlanData.requesting_dept_code || null;
+    const usagePlanData = validation.data;
+    const productCode = usagePlanData.product_code ?? null;
+    const requestingDeptCode = usagePlanData.requesting_dept_code ?? null;
 
     const forbidden = forbidOtherDepartment(access.actor, requestingDeptCode);
     if (forbidden) return forbidden;
 
     if (productCode) {
-      const flagError = await checkProductsAllowPlanFlag(pgQuery, [productCode], usagePlanData.plan_flag);
-      if (flagError) return NextResponse.json({ error: flagError }, { status: 400 });
+      const productError = await checkPlannableProducts(pgQuery, [productCode], usagePlanData.plan_flag);
+      if (productError) return NextResponse.json({ error: productError }, { status: 400 });
     }
 
     const client = await pgPool.connect();
@@ -247,43 +220,12 @@ export async function POST(request: NextRequest) {
       client.release();
     }
 
+    await invalidateCaches();
+
     const createdUsagePlanResult = await pgQuery(
-      `SELECT
-        up.id,
-        up.product_code,
-        p.name AS product_name,
-        p.category,
-        c.type,
-        c.subtype,
-        up.requested_amount::float8 AS requested_amount,
-        p.unit,
-        COALESCE(p.cost_price, 0)::float8 AS price_per_unit,
-        up.requesting_dept_code,
-        COALESCE(d.name, up.requesting_dept_code) AS requesting_dept,
-        COALESCE(up.plan_flag, 'ในแผน') AS plan_flag,
-        up.approved_quota::float8 AS approved_quota,
-        up.budget_year,
-        up.sequence_no,
-        up.created_at,
-        up.updated_at,
-        ${usagePlanHasPurchaseApprovalSql('up')} AS has_purchase_approval
-      FROM public.usage_plan up
-      LEFT JOIN public.product p ON p.code = up.product_code
-      LEFT JOIN public.department d ON d.department_code = up.requesting_dept_code
-      LEFT JOIN LATERAL (
-        SELECT c.type, c.subtype
-        FROM public.category c
-        WHERE c.category = p.category
-          AND c.is_active = true
-        ORDER BY c.category_code ASC
-        LIMIT 1
-      ) c ON true
-      WHERE up.id = $1
-      LIMIT 1`,
+      `SELECT ${USAGE_PLAN_COLUMNS_SQL} ${USAGE_PLAN_FROM_SQL} WHERE up.id = $1`,
       [usagePlan.rows[0].id]
     );
-
-    await invalidateUsagePlanCaches();
 
     return NextResponse.json(createdUsagePlanResult.rows[0] || usagePlan.rows[0], { status: 201 });
   } catch (error) {

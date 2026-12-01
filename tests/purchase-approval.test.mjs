@@ -4,16 +4,23 @@ import assert from 'node:assert/strict';
 import {
   PurchaseApprovalError,
   approvalStatusFields,
+  assertApprovalWithinQuota,
   createApprovalDocument,
   exceedsQuota,
+  lineQuantity,
+  pgConflictMessage,
+  reactivatesApproval,
   remainingQuota,
+  toDateOnly,
 } from '../src/lib/purchase-approval.ts';
+import { thaiBahtText } from '../src/lib/thai-baht-text.ts';
 
 const statuses = [
   { code: '001', status: 'DRAFT' },
   { code: '002', status: 'PENDING' },
   { code: '003', status: 'APPROVED' },
   { code: '004', status: 'REJECTED' },
+  { code: '005', status: 'CANCELLED' },
 ];
 
 const now = new Date('2026-11-16T09:00:00Z');
@@ -58,12 +65,11 @@ const line = (product_code, qty, amount, extra = {}) => ({
   ...extra,
 });
 
-const plan = (product_code, approved_quota, inventory_qty, purchased_qty, extra = {}) => ({
+const plan = (product_code, purchase_qty, purchased_qty, extra = {}) => ({
   product_code,
   budget_year: 2569,
   usage_plan_flag: 'ในแผน',
-  approved_quota,
-  inventory_qty,
+  purchase_qty,
   purchased_qty,
   ...extra,
 });
@@ -107,7 +113,7 @@ test('exceedsQuota rejects only quantities above the remaining quota', () => {
 });
 
 test('createApprovalDocument runs every statement on the given query in order and locks before numbering', async () => {
-  const { query, calls } = scriptedQuery([plan('A1', 100, 10, 0), plan('B2', 50, 0, 0)]);
+  const { query, calls } = scriptedQuery([plan('A1', 90, 0), plan('B2', 50, 0)]);
 
   const created = await createApprovalDocument(
     query,
@@ -133,7 +139,7 @@ test('createApprovalDocument runs every statement on the given query in order an
 });
 
 test('createApprovalDocument uses the session actor when the body sends the system placeholder', async () => {
-  const { query, calls } = scriptedQuery([plan('A1', 100, 0, 0)]);
+  const { query, calls } = scriptedQuery([plan('A1', 100, 0)]);
   await createApprovalDocument(query, baseInput([line('A1', 1, 10)]));
 
   const header = calls.find(({ text }) => text.includes('INSERT INTO public.purchase_approval\n'));
@@ -144,20 +150,20 @@ test('createApprovalDocument uses the session actor when the body sends the syst
 });
 
 test('createApprovalDocument keeps SYSTEM when there is no session and a real body value when given', async () => {
-  const anonymous = scriptedQuery([plan('A1', 100, 0, 0)]);
+  const anonymous = scriptedQuery([plan('A1', 100, 0)]);
   await createApprovalDocument(anonymous.query, { ...baseInput([line('A1', 1, 10)]), actor: null, header: {} });
   const anonymousHeader = anonymous.calls.find(({ text }) => text.includes('INSERT INTO public.purchase_approval\n'));
   assert.equal(anonymousHeader.params[6], 'SYSTEM');
   assert.equal(anonymousHeader.params[10], 'SYSTEM');
 
-  const named = scriptedQuery([plan('A1', 100, 0, 0)]);
+  const named = scriptedQuery([plan('A1', 100, 0)]);
   await createApprovalDocument(named.query, baseInput([line('A1', 1, 10)], { created_by: 'นภา' }));
   const namedHeader = named.calls.find(({ text }) => text.includes('INSERT INTO public.purchase_approval\n'));
   assert.equal(namedHeader.params[10], 'นภา');
 });
 
 test('createApprovalDocument rejects a line that exceeds its plan quota before numbering or inserting', async () => {
-  const { query, calls } = scriptedQuery([plan('A1', 100, 30, 20)]);
+  const { query, calls } = scriptedQuery([plan('A1', 70, 20)]);
 
   await assert.rejects(
     () => createApprovalDocument(query, baseInput([line('A1', 51, 510)])),
@@ -173,7 +179,7 @@ test('createApprovalDocument rejects a line that exceeds its plan quota before n
 });
 
 test('createApprovalDocument sums repeated lines of one plan row and matches the normalised flag', async () => {
-  const plans = [plan('A1', 100, 0, 0), plan('A1', 5, 0, 0, { usage_plan_flag: 'นอกแผน' })];
+  const plans = [plan('A1', 100, 0), plan('A1', 5, 0, { usage_plan_flag: 'นอกแผน' })];
 
   const repeated = scriptedQuery(plans);
   await assert.rejects(
@@ -204,13 +210,108 @@ test('createApprovalDocument without lines skips product and quota checks but st
   assert.equal(created.approveCode, null);
 });
 
-test('createApprovalDocument rejects an unknown status before touching the database', async () => {
-  const { query, calls } = scriptedQuery([]);
-  await assert.rejects(
-    () => createApprovalDocument(query, baseInput([line('A1', 1, 1)], { status: 'ARCHIVED' })),
-    /Invalid approval status/
+test('createApprovalDocument always creates a DRAFT without an approver', async () => {
+  const { query, calls } = scriptedQuery([plan('A1', 100, 0)]);
+  const created = await createApprovalDocument(
+    query,
+    baseInput([line('A1', 1, 1)], { status: 'APPROVED', approved_by: 'ปลอม', approved_at: '2026-01-01' })
   );
-  assert.equal(calls.length, 0);
+
+  const header = calls.find(({ text }) => text.includes('INSERT INTO public.purchase_approval\n'));
+  assert.equal(header.params[5], '001');
+  assert.equal(header.params[7], null);
+  assert.equal(header.params[8], null);
+  assert.equal(created.header.status, 'DRAFT');
+});
+
+test('lineQuantity is the larger of proposed and approved quantity', () => {
+  assert.equal(lineQuantity({ proposed_quantity: 0, approved_quantity: 5000 }), 5000);
+  assert.equal(lineQuantity({ proposed_quantity: 10, approved_quantity: 4 }), 10);
+  assert.equal(lineQuantity({ proposed_quantity: '7', approved_quantity: null }), 7);
+  assert.equal(lineQuantity({}), 0);
+});
+
+test('createApprovalDocument checks quota against an approved quantity above the proposed one', async () => {
+  const { query, calls } = scriptedQuery([plan('A1', 100, 0)]);
+  await assert.rejects(
+    () => createApprovalDocument(query, baseInput([line('A1', 0, 0, { approved_quantity: 5000 })])),
+    (error) => error instanceof PurchaseApprovalError && error.status === 409 && /5,000 > 100/.test(error.message)
+  );
+  assert.deepEqual(statementKinds(calls), ['products', 'category', 'lock', 'quota']);
+});
+
+test('reactivatesApproval is true only when a REJECTED or CANCELLED document comes back to life', () => {
+  assert.equal(reactivatesApproval(statuses, '004', 'DRAFT'), true);
+  assert.equal(reactivatesApproval(statuses, '005', 'PENDING'), true);
+  assert.equal(reactivatesApproval(statuses, '005', '003'), true);
+  assert.equal(reactivatesApproval(statuses, '004', 'CANCELLED'), false);
+  assert.equal(reactivatesApproval(statuses, '001', 'APPROVED'), false);
+  assert.equal(reactivatesApproval(statuses, '005', 'ARCHIVED'), false);
+});
+
+test('assertApprovalWithinQuota locks, then checks the document lines under their own plan year', async () => {
+  const calls = [];
+  const query = async (text, params = []) => {
+    calls.push({ text, params });
+    if (text.includes('FROM public.purchase_approval_detail pad')) {
+      return {
+        rows: [
+          { product_code: 'A1', budget_year: 2569, usage_plan_flag: 'ในแผน', proposed_quantity: '30', approved_quantity: '30' },
+          { product_code: 'A1', budget_year: 2569, usage_plan_flag: null, proposed_quantity: '25', approved_quantity: null },
+        ],
+      };
+    }
+    if (text.includes('FROM public.purchase_plan')) return { rows: [plan('A1', 100, 50)] };
+    return { rows: [] };
+  };
+
+  await assert.rejects(() => assertApprovalWithinQuota(query, 9), (error) => error.status === 409 && /55 > 50/.test(error.message));
+  assert.match(calls[0].text, /pg_advisory_xact_lock/);
+  assert.deepEqual(calls[1].params, [9]);
+  assert.match(calls[1].text, /COALESCE\(pad\.budget_year, pa\.budget_year\) AS budget_year/);
+});
+
+test('assertApprovalWithinQuota passes a document that fits and skips the plan lookup when it has no lines', async () => {
+  const fits = async (text) =>
+    text.includes('FROM public.purchase_approval_detail pad')
+      ? { rows: [{ product_code: 'A1', budget_year: 2569, usage_plan_flag: 'ในแผน', proposed_quantity: 50, approved_quantity: 0 }] }
+      : { rows: text.includes('FROM public.purchase_plan') ? [plan('A1', 100, 50)] : [] };
+  await assertApprovalWithinQuota(fits, 9);
+
+  const texts = [];
+  await assertApprovalWithinQuota(async (text) => {
+    texts.push(text);
+    return { rows: [] };
+  }, 9);
+  assert.equal(texts.some((text) => text.includes('FROM public.purchase_plan')), false);
+});
+
+test('toDateOnly keeps a plain date and reads a node-pg timestamp in Bangkok', () => {
+  assert.equal(toDateOnly('2026-11-16'), '2026-11-16');
+  assert.equal(toDateOnly('2026-11-15T17:00:00.000Z'), '2026-11-16');
+  assert.equal(toDateOnly('not a date'), null);
+  assert.equal(toDateOnly('2026-02-30'), null);
+  assert.equal(toDateOnly('2026-13-01'), null);
+});
+
+test('pgConflictMessage maps unique and foreign-key violations to Thai messages', () => {
+  assert.match(pgConflictMessage({ code: '23505', detail: 'Key (approve_code)=(MED-2570-0001) already exists.' }), /รหัสอนุมัติ/);
+  assert.match(pgConflictMessage({ code: '23505', detail: 'Key (x)=(1) already exists.' }), /ข้อมูลซ้ำ/);
+  assert.match(pgConflictMessage({ code: '23503', message: 'update or delete on table "purchase_approval" violates foreign key' }), /อ้างอิงรายการนี้/);
+  assert.match(pgConflictMessage({ code: '23503', message: 'insert or update on table "purchase_approval" violates foreign key' }), /ข้อมูลอ้างอิงไม่ถูกต้อง/);
+  assert.equal(pgConflictMessage(new Error('boom')), null);
+  assert.equal(pgConflictMessage(null), null);
+});
+
+test('thaiBahtText reads เอ็ด after the millions and handles satang', () => {
+  assert.equal(thaiBahtText(1000001), 'หนึ่งล้านเอ็ดบาทถ้วน');
+  assert.equal(thaiBahtText(1000000), 'หนึ่งล้านบาทถ้วน');
+  assert.equal(thaiBahtText(21000011), 'ยี่สิบเอ็ดล้านสิบเอ็ดบาทถ้วน');
+  assert.equal(thaiBahtText(1), 'หนึ่งบาทถ้วน');
+  assert.equal(thaiBahtText(101), 'หนึ่งร้อยเอ็ดบาทถ้วน');
+  assert.equal(thaiBahtText('1234.50'), 'หนึ่งพันสองร้อยสามสิบสี่บาทห้าสิบสตางค์');
+  assert.equal(thaiBahtText(0.999), 'หนึ่งบาทถ้วน');
+  assert.equal(thaiBahtText(0), 'ศูนย์บาทถ้วน');
 });
 
 test('approvalStatusFields rejects an unknown status', () => {
@@ -234,6 +335,18 @@ test('approvalStatusFields stamps approver only when the document becomes APPROV
   assert.deepEqual(approvalStatusFields(statuses, 'REJECTED', { currentCode: '002', actor: 'สมชาย', now }), {
     status: '004',
   });
+});
+
+test('approvalStatusFields clears the approver when a document leaves APPROVED', () => {
+  assert.deepEqual(approvalStatusFields(statuses, 'REJECTED', { currentCode: '003', actor: 'สมชาย', now }), {
+    status: '004',
+    approved_by: null,
+    approved_at: null,
+  });
+  assert.deepEqual(
+    approvalStatusFields(statuses, 'PENDING', { currentCode: '003', actor: null, now, pendingNote: 'รอ' }),
+    { status: '002', approved_by: null, approved_at: null, pending_note: 'รอ' }
+  );
 });
 
 test('approvalStatusFields writes pending_note only for PENDING', () => {

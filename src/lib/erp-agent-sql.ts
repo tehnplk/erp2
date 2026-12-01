@@ -8,7 +8,8 @@ const restrictedCatalogPattern = /\bpg_[a-z0-9_]+\b/i;
 const forbiddenKeywordPattern =
   /\b(?:alter|analyze|attach|begin|call|checkpoint|comment|commit|copy|create|delete|detach|do|drop|execute|grant|insert|into|listen|lock|merge|notify|prepare|reassign|refresh|reindex|release|reset|revoke|rollback|savepoint|set|show|truncate|unlisten|update|vacuum)\b/i;
 const forbiddenFunctionPattern =
-  /\b(?:current_setting|dblink|lo_export|lo_import|pg_advisory|pg_backend|pg_cancel|pg_file|pg_ls|pg_read|pg_reload|pg_rotate|pg_sleep|pg_stat_file|pg_terminate|pg_write|set_config)\s*\(/i;
+  /\b(?:current_setting|dblink\w*|lo_\w+|[a-z_]*_to_xml\w*|xpath\w*|ts_stat|ts_rewrite|pg_advisory|pg_backend|pg_cancel|pg_file|pg_ls\w*|pg_read\w*|pg_reload|pg_rotate|pg_sleep\w*|pg_stat_file|pg_terminate|pg_write|set_config)\s*\(/i;
+const unicodeEscapePattern = /\bu&\s*['"]/i;
 const duplicatedProductNamePattern = /\b(?:[a-z_][a-z0-9_]*\.)?product_name\b/i;
 const trustedProductNameViewNames = [
   'inventory_stock_lot_detail_summary',
@@ -65,6 +66,7 @@ const validateReadOnlySql = (inputSql: string) => {
   if (!sql) throw new AgentSqlError('SQL query is empty.');
   if (/--|\/\*|\*\//.test(sql)) throw new AgentSqlError('SQL comments are not allowed.');
   if (sql.includes(';')) throw new AgentSqlError('Multiple SQL statements are not allowed.');
+  if (unicodeEscapePattern.test(sql)) throw new AgentSqlError('Unicode-escaped identifiers are not allowed.');
   if (!/^(?:select|with)\b/i.test(sql) || !/\bselect\b/i.test(sql)) {
     throw new AgentSqlError('Only read-only SELECT queries are allowed.');
   }

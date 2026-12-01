@@ -1,27 +1,61 @@
-import { normalizePurchasePlanFlag, type PurchasePlanQuery } from './purchase-plan';
+import {
+  normalizePurchasePlanFlag,
+  purchasePlanFlagSql,
+  usagePlanHasPurchaseApprovalSql,
+  type PurchasePlanQuery,
+} from './purchase-plan.ts';
 
 export const USAGE_PLAN_LIMIT_MESSAGE = 'ในปีงบประมาณนี้ แผนกนี้ ขอใช้สินค้านี้ ครบ 2 ครั้งแล้ว';
+
+export const USAGE_PLAN_COLUMNS_SQL = `
+  up.id,
+  up.product_code,
+  p.name AS product_name,
+  p.category,
+  p.type,
+  p.subtype,
+  up.requested_amount::float8 AS requested_amount,
+  p.unit,
+  COALESCE(p.cost_price, 0)::float8 AS price_per_unit,
+  up.requesting_dept_code,
+  COALESCE(d.name, up.requesting_dept_code) AS requesting_dept,
+  ${purchasePlanFlagSql('up.plan_flag')} AS plan_flag,
+  up.approved_quota::float8 AS approved_quota,
+  up.budget_year,
+  up.sequence_no,
+  up.created_at,
+  up.updated_at,
+  ${usagePlanHasPurchaseApprovalSql('up')} AS has_purchase_approval`;
+
+export const USAGE_PLAN_FROM_SQL = `
+  FROM public.usage_plan up
+  LEFT JOIN public.product p ON p.code = up.product_code
+  LEFT JOIN public.department d ON d.department_code = up.requesting_dept_code`;
 
 // product.allow_in_plan / allow_out_of_plan, as a SQL condition for the given plan flag.
 export const productAllowsPlanFlagSql = (productAlias: string, flag: string | null | undefined) =>
   normalizePurchasePlanFlag(flag) === 'นอกแผน' ? `${productAlias}.allow_out_of_plan` : `${productAlias}.allow_in_plan`;
 
-// Returns an error message naming the products that may not be planned under this flag, or null when all may.
-export async function checkProductsAllowPlanFlag(
+// Returns an error message naming the products that are unknown, inactive, or not allowed under this flag; null when all may be planned.
+export async function checkPlannableProducts(
   query: PurchasePlanQuery,
   productCodes: string[],
   flag: string | null | undefined
 ): Promise<string | null> {
   const { rows } = await query(
-    `SELECT p.code
-     FROM public.product p
-     WHERE p.code = ANY($1::text[])
-       AND NOT ${productAllowsPlanFlagSql('p', flag)}
-     ORDER BY p.code`,
+    `SELECT c.code,
+       p.is_active IS TRUE AS active,
+       COALESCE(${productAllowsPlanFlagSql('p', flag)}, false) AS allowed
+     FROM unnest($1::text[]) AS c(code)
+     LEFT JOIN public.product p ON p.code = c.code
+     ORDER BY c.code`,
     [productCodes]
   );
-  if (rows.length === 0) return null;
-  return `สินค้า ${rows.map((row) => row.code).join(', ')} เลือกเป็น${normalizePurchasePlanFlag(flag)}ไม่ได้`;
+  const unknown = rows.filter((row) => !row.active).map((row) => row.code);
+  if (unknown.length > 0) return `ไม่พบสินค้า ${unknown.join(', ')} หรือสินค้าถูกปิดใช้งาน`;
+  const disallowed = rows.filter((row) => !row.allowed).map((row) => row.code);
+  if (disallowed.length > 0) return `สินค้า ${disallowed.join(', ')} เลือกเป็น${normalizePurchasePlanFlag(flag)}ไม่ได้`;
+  return null;
 }
 
 const SEQUENCE_SLOTS = [1, 2];

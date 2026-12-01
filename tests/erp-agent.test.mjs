@@ -64,6 +64,32 @@ test('prepareReadOnlySql blocks user and role tables', () => {
   );
 });
 
+test('prepareReadOnlySql blocks dynamic SQL and escaped identifiers that bypass the table check', () => {
+  for (const sql of [
+    "SELECT query_to_xml('select * from public.us'||'ers', true, false, '')",
+    "SELECT query_to_xml_and_xmlschema('select 1', true, false, '')",
+    "SELECT table_to_xml('public.us'||'ers', true, false, '')",
+    "SELECT cursor_to_xml('c', 10, true, false, '')",
+    "SELECT database_to_xml(true, false, '')",
+    "SELECT schema_to_xml('public', true, false, '')",
+    "SELECT xpath('/x', query_to_xml('select 1', true, false, ''))",
+    "SELECT dblink_exec('dbname=x', 'select 1')",
+    "SELECT lo_get(1)",
+    "SELECT ts_stat('select 1')",
+    "SELECT pg_read_file('/etc/passwd')",
+    "SELECT pg_ls_dir('.')",
+    "SELECT pg_sleep(30)",
+    "SELECT set_config('role', 'postgres', true)",
+    "SELECT current_setting('server_version')",
+  ]) {
+    assert.throws(() => prepareReadOnlySql(sql), /restricted|read-only/, sql);
+  }
+  assert.throws(
+    () => prepareReadOnlySql('SELECT * FROM public.U&"\\0075sers"'),
+    /Unicode-escaped identifiers/
+  );
+});
+
 test('prepareReadOnlySql blocks auth and system schemas', () => {
   assert.throws(
     () => prepareReadOnlySql('SELECT email FROM auth.users'),

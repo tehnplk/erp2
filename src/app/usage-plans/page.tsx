@@ -9,6 +9,7 @@ import { useSysSetting } from '@/hooks/use-sys-setting';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { canActOnAnyDepartment } from '@/lib/access-control';
 import { normalizePurchasePlanFlag, type PurchasePlanFlag } from '@/lib/purchase-plan';
+import { currentBudgetYear, parseBudgetYear } from '@/lib/budget-year';
 
 type UsagePlanRow = {
   id: number;
@@ -85,10 +86,10 @@ function UsagePlansPageContent() {
   const pathname = usePathname();
   const search_params = useSearchParams();
   const budget_year_setting = useSysSetting('budget_year', '');
-  const effective_budget_year = useMemo<number | null>(() => {
-    const parsed = Number(budget_year_setting);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-  }, [budget_year_setting]);
+  const effective_budget_year = useMemo(
+    () => parseBudgetYear(budget_year_setting) ?? currentBudgetYear(),
+    [budget_year_setting]
+  );
 
   const initial_page = Math.max(1, Number(search_params.get('page') || '1') || 1);
   const requested_page_size = Number(search_params.get('page_size') || '20');
@@ -108,12 +109,14 @@ function UsagePlansPageContent() {
   const [sort_by, set_sort_by] = useState(initial_sort_by);
   const [sort_order, set_sort_order] = useState<'asc' | 'desc'>(initial_sort_order);
 
-  const [product_code_filter, set_product_code_filter] = useState('');
-  const [requesting_dept_code_filter, set_requesting_dept_code_filter] = useState('');
-  const [plan_flag_filter, set_plan_flag_filter] = useState('');
-  const [budget_year_filter, set_budget_year_filter] = useState('');
-  const [category_filter, set_category_filter] = useState('');
-  const [type_filter, set_type_filter] = useState('');
+  const [product_code_filter, set_product_code_filter] = useState(() => search_params.get('product_code') || '');
+  const [requesting_dept_code_filter, set_requesting_dept_code_filter] = useState(() => search_params.get('requesting_dept_code') || '');
+  const [plan_flag_filter, set_plan_flag_filter] = useState(() => search_params.get('plan_flag') || '');
+  // '' follows the configured budget year, 'all' shows every year, anything else is a year the user picked.
+  const [budget_year_filter, set_budget_year_filter] = useState(() => search_params.get('budget_year') || '');
+  const [category_filter, set_category_filter] = useState(() => search_params.get('category') || '');
+  const [type_filter, set_type_filter] = useState(() => search_params.get('type') || '');
+  const budget_year_query = budget_year_filter || String(effective_budget_year);
 
   const [departments, set_departments] = useState<DepartmentOption[]>([]);
   const [budget_years, set_budget_years] = useState<number[]>([]);
@@ -130,6 +133,7 @@ function UsagePlansPageContent() {
   const [editing_cell, set_editing_cell] = useState<{ row_id: number; field: EditableField } | null>(null);
   const [editing_cell_value, set_editing_cell_value] = useState('');
   const skip_blur_save_ref = useRef(false);
+  const usage_plans_request_ref = useRef(0);
 
   const [product_search, set_product_search] = useState('');
   const [product_options, set_product_options] = useState<ProductOption[]>([]);
@@ -143,14 +147,6 @@ function UsagePlansPageContent() {
   const has_synced_search_params_ref = useRef(false);
   const last_pushed_url_ref = useRef('');
   const editable_fields = useMemo<EditableField[]>(() => ['requested_amount', 'approved_quota'], []);
-
-  const product_option_by_code = useMemo(() => {
-    const map = new Map<string, ProductOption>();
-    for (const option of product_options) {
-      map.set(option.code, option);
-    }
-    return map;
-  }, [product_options]);
 
   const total_pages = Math.max(1, Math.ceil(total_count / page_size));
 
@@ -200,26 +196,6 @@ function UsagePlansPageContent() {
   }, []);
 
   useEffect(() => {
-    if (!effective_budget_year) return;
-    const next_budget_year = String(effective_budget_year);
-
-    set_budget_year_filter((prev) => {
-      if (!search_params.get('budget_year') && prev === '') {
-        return next_budget_year;
-      }
-      return prev;
-    });
-
-    set_form_state((prev) => {
-      if (editing_usage_plan) return prev;
-      if (prev.budget_year === '') {
-        return { ...prev, budget_year: next_budget_year };
-      }
-      return prev;
-    });
-  }, [effective_budget_year, editing_usage_plan, search_params]);
-
-  useEffect(() => {
     if (!lock_department_to_session) return;
     if (editing_usage_plan) return;
 
@@ -228,11 +204,8 @@ function UsagePlansPageContent() {
   }, [lock_department_to_session, editing_usage_plan, session_department]);
 
   useEffect(() => {
-    if (!search_params.get('budget_year') && !effective_budget_year) {
-      return;
-    }
     void fetch_usage_plans();
-  }, [page, page_size, sort_by, sort_order, product_code_filter, requesting_dept_code_filter, plan_flag_filter, budget_year_filter, category_filter, type_filter, search_params, effective_budget_year]);
+  }, [page, page_size, sort_by, sort_order, product_code_filter, requesting_dept_code_filter, plan_flag_filter, budget_year_query, category_filter, type_filter]);
 
   useEffect(() => {
     if (!category_filter) {
@@ -280,7 +253,6 @@ function UsagePlansPageContent() {
   }, [active_bulk_product_suggestion_index, show_bulk_product_suggestions]);
 
   useEffect(() => {
-    const current_budget_year = effective_budget_year;
     const next_page = Math.max(1, Number(search_params.get('page') || '1') || 1);
     const next_page_size_raw = Number(search_params.get('page_size') || '20');
     const next_page_size = [20, 50, 100].includes(next_page_size_raw) ? next_page_size_raw : 20;
@@ -289,7 +261,7 @@ function UsagePlansPageContent() {
     const next_product_code_filter = search_params.get('product_code') || '';
     const next_requesting_dept_code_filter = search_params.get('requesting_dept_code') || '';
     const next_plan_flag_filter = search_params.get('plan_flag') || '';
-    const next_budget_year_filter = search_params.get('budget_year') || (current_budget_year ? String(current_budget_year) : '');
+    const next_budget_year_filter = search_params.get('budget_year') || '';
     const next_category_filter = search_params.get('category') || '';
     const next_type_filter = search_params.get('type') || '';
 
@@ -305,14 +277,13 @@ function UsagePlansPageContent() {
     set_type_filter((prev) => (prev === next_type_filter ? prev : next_type_filter));
 
     has_synced_search_params_ref.current = true;
-  }, [search_params, effective_budget_year]);
+  }, [search_params]);
 
   useEffect(() => {
     if (!has_synced_search_params_ref.current) {
       return;
     }
 
-    const current_budget_year = effective_budget_year;
     const params = new URLSearchParams(search_params.toString());
     params.set('page', String(page));
     params.set('page_size', String(page_size));
@@ -348,7 +319,7 @@ function UsagePlansPageContent() {
       params.delete('plan_flag');
     }
     
-    if (budget_year_filter && (!current_budget_year || budget_year_filter !== String(current_budget_year))) {
+    if (budget_year_filter) {
       params.set('budget_year', budget_year_filter);
     } else {
       params.delete('budget_year');
@@ -371,7 +342,7 @@ function UsagePlansPageContent() {
       last_pushed_url_ref.current = next_url;
       router.replace(next_url, { scroll: false });
     }
-  }, [pathname, router, search_params, page, page_size, sort_by, sort_order, product_code_filter, requesting_dept_code_filter, plan_flag_filter, budget_year_filter, category_filter, type_filter, effective_budget_year]);
+  }, [pathname, router, search_params, page, page_size, sort_by, sort_order, product_code_filter, requesting_dept_code_filter, plan_flag_filter, budget_year_filter, category_filter, type_filter]);
 
   const fetch_filter_options = async () => {
     try {
@@ -447,6 +418,8 @@ function UsagePlansPageContent() {
   };
 
   const fetch_usage_plans = async () => {
+    const request_id = ++usage_plans_request_ref.current;
+    const is_latest = () => request_id === usage_plans_request_ref.current;
     try {
       set_loading(true);
       const params = new URLSearchParams({
@@ -454,12 +427,12 @@ function UsagePlansPageContent() {
         page_size: String(page_size),
         order_by: sort_by,
         sort_order: sort_order,
+        budget_year: budget_year_query,
       });
 
       if (product_code_filter.trim()) params.set('product_code', product_code_filter.trim());
       if (requesting_dept_code_filter.trim()) params.set('requesting_dept_code', requesting_dept_code_filter.trim());
       if (plan_flag_filter.trim()) params.set('plan_flag', plan_flag_filter.trim());
-      if (budget_year_filter.trim()) params.set('budget_year', budget_year_filter.trim());
       if (category_filter.trim()) params.set('category', category_filter.trim());
       if (type_filter.trim()) params.set('type', type_filter.trim());
 
@@ -467,18 +440,20 @@ function UsagePlansPageContent() {
       if (!response.ok) throw new Error('fetch usage plans failed');
 
       const data = await response.json();
+      if (!is_latest()) return;
       set_usage_plans(Array.isArray(data.usage_plans) ? data.usage_plans : []);
       set_total_count(typeof data.totalCount === 'number' ? data.totalCount : 0);
       set_total_requested_value(typeof data.total_requested_value === 'number' ? data.total_requested_value : 0);
       set_total_value_amount(typeof data.total_approved_value === 'number' ? data.total_approved_value : 0);
     } catch (error) {
+      if (!is_latest()) return;
       console.error(error);
       set_usage_plans([]);
       set_total_count(0);
       set_total_requested_value(0);
       set_total_value_amount(0);
     } finally {
-      set_loading(false);
+      if (is_latest()) set_loading(false);
     }
   };
 
@@ -538,7 +513,7 @@ function UsagePlansPageContent() {
     if (!canCreate) return;
     set_editing_usage_plan(null);
     set_form_state({
-      ...default_form_state(effective_budget_year ? String(effective_budget_year) : ''),
+      ...default_form_state(String(effective_budget_year)),
       requesting_dept_code: lock_department_to_session ? session_department?.department_code || '' : '',
     });
     set_form_errors({});
@@ -559,13 +534,9 @@ function UsagePlansPageContent() {
     }, 0);
   };
 
-  const add_bulk_item_from_suggestion = (option: ProductOption) => {
-    add_product_to_bulk_items(option.code, option);
-  };
-
-  const add_product_to_bulk_items = (product_code_override?: string, product_option_override?: ProductOption) => {
-    const product_code = (product_code_override ?? product_search).trim();
-    if (!product_code) return;
+  const add_product_to_bulk_items = (selected_option?: ProductOption) => {
+    const search_code = product_search.trim().toLowerCase();
+    if (!selected_option && !search_code) return;
 
     if (!form_state.requesting_dept_code.trim()) {
       set_form_errors((prev) => ({ ...prev, requesting_dept_code: 'กรุณาเลือกหน่วยงานก่อนเพิ่มสินค้า' }));
@@ -577,6 +548,14 @@ function UsagePlansPageContent() {
       return;
     }
 
+    const exact_matches = product_options.filter((option) => option.code.toLowerCase() === search_code);
+    const selected_product = selected_option ?? (exact_matches.length === 1 ? exact_matches[0] : null);
+    if (!selected_product) {
+      set_form_errors((prev) => ({ ...prev, product_code: 'กรุณาเลือกสินค้าจากรายการค้นหา' }));
+      return;
+    }
+    const product_code = selected_product.code;
+
     const has_same_code = bulk_items.some((item) => item.product_code === product_code);
     if (has_same_code) {
       void Swal.fire({
@@ -587,18 +566,16 @@ function UsagePlansPageContent() {
       return;
     }
 
-    const selected_product = product_option_override || product_option_by_code.get(product_code);
-
     set_bulk_items((prev) => [
       ...prev,
       {
         temp_id: `${Date.now()}-${Math.random()}`,
         product_code,
-        product_name: selected_product?.name || '-',
-        category: selected_product?.category || null,
-        type: selected_product?.type || null,
-        subtype: selected_product?.subtype || null,
-        unit: selected_product?.unit || null,
+        product_name: selected_product.name || '-',
+        category: selected_product.category || null,
+        type: selected_product.type || null,
+        subtype: selected_product.subtype || null,
+        unit: selected_product.unit || null,
         requested_amount: '1',
       },
     ]);
@@ -631,6 +608,7 @@ function UsagePlansPageContent() {
 
     const initial_value = field === 'requested_amount' ? String(row.requested_amount ?? 0) : String(row.approved_quota ?? 0);
 
+    skip_blur_save_ref.current = false;
     set_editing_cell({ row_id: row.id, field });
     set_editing_cell_value(initial_value);
   };
@@ -675,17 +653,21 @@ function UsagePlansPageContent() {
       if (updated_row?.id === row.id) {
         set_usage_plans((prev) => prev.map((item) => (item.id === updated_row.id ? { ...item, ...updated_row } : item)));
 
-        if (field === 'approved_quota') {
-          const previous_value = Number(row.approved_quota ?? 0) * Number(row.price_per_unit ?? 0);
-          const next_value = Number(updated_row.approved_quota ?? 0) * Number(updated_row.price_per_unit ?? row.price_per_unit ?? 0);
-          set_total_value_amount((prev) => prev - previous_value + next_value);
-        }
+        const previous_value = Number(row[field] ?? 0) * Number(row.price_per_unit ?? 0);
+        const next_value = Number(updated_row[field] ?? 0) * Number(updated_row.price_per_unit ?? row.price_per_unit ?? 0);
+        const set_total = field === 'approved_quota' ? set_total_value_amount : set_total_requested_value;
+        set_total((prev) => prev - previous_value + next_value);
       }
 
       cancel_cell_edit();
       return true;
     } catch (error) {
-      console.error('inline save failed', error);
+      cancel_cell_edit();
+      void Swal.fire({
+        icon: 'error',
+        title: 'บันทึกไม่สำเร็จ',
+        text: error instanceof Error ? error.message : 'เกิดข้อผิดพลาด',
+      });
       return false;
     } finally {
       set_saving(false);
@@ -802,7 +784,7 @@ function UsagePlansPageContent() {
       requesting_dept_code: row.requesting_dept_code || '',
       requested_amount: row.requested_amount != null ? String(row.requested_amount) : '',
       approved_quota: row.approved_quota != null ? String(row.approved_quota) : '',
-      budget_year: row.budget_year != null ? String(row.budget_year) : (effective_budget_year ? String(effective_budget_year) : ''),
+      budget_year: String(row.budget_year ?? effective_budget_year),
       sequence_no: row.sequence_no != null ? String(row.sequence_no) : '1',
       plan_flag: normalizePurchasePlanFlag(row.plan_flag),
     });
@@ -1023,9 +1005,9 @@ function UsagePlansPageContent() {
 
       <div className="rounded-xl border border-gray-200 bg-white p-4">
         <div className="mb-4 flex flex-wrap gap-3">
-          <select value={budget_year_filter} onChange={(event) => { set_budget_year_filter(event.target.value); set_page(1); }} className="flex-1 min-w-[100px] rounded-lg border border-gray-300 px-3 py-2 text-sm">
-            <option value="">ทุกปีงบ</option>
-            {Array.from(new Set([...(effective_budget_year ? [effective_budget_year] : []), ...budget_years])).sort((a, b) => b - a).map((year) => (<option key={year} value={String(year)}>{year}</option>))}
+          <select value={budget_year_query} onChange={(event) => { set_budget_year_filter(event.target.value); set_page(1); }} className="flex-1 min-w-[100px] rounded-lg border border-gray-300 px-3 py-2 text-sm">
+            <option value="all">ทุกปีงบ</option>
+            {Array.from(new Set([effective_budget_year, ...budget_years])).sort((a, b) => b - a).map((year) => (<option key={year} value={String(year)}>{year}</option>))}
           </select>
           <select value={requesting_dept_code_filter} onChange={(event) => { set_requesting_dept_code_filter(event.target.value); set_page(1); }} className="flex-1 min-w-[140px] rounded-lg border border-gray-300 px-3 py-2 text-sm">
             <option value="">ทุกหน่วยงาน</option>
@@ -1404,7 +1386,7 @@ function UsagePlansPageContent() {
                                 if (show_bulk_product_suggestions && active_bulk_product_suggestion_index >= 0) {
                                   const selected_option = filtered_product_options[active_bulk_product_suggestion_index];
                                   if (selected_option) {
-                                    add_bulk_item_from_suggestion(selected_option);
+                                    add_product_to_bulk_items(selected_option);
                                   }
                                   return;
                                 }

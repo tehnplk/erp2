@@ -8,7 +8,7 @@ export type PermissionModule =
   | '/usage-plans'
   | '/purchase-plans'
   | '/purchase-approvals'
-  | '/inventory/stock';
+  | '/inventory';
 
 export type AccessUser = {
   role?: string | null;
@@ -16,7 +16,7 @@ export type AccessUser = {
 };
 
 const permissionModules: PermissionModule[] = [
-  '/inventory/stock',
+  '/inventory',
   '/purchase-approvals',
   '/purchase-plans',
   '/usage-plans',
@@ -36,7 +36,7 @@ const departmentMatchPermissions: Partial<Record<PermissionModule, PermissionAct
   '/usage-plans': ['view', 'edit'],
   '/purchase-plans': ['view', 'create', 'edit'],
   '/purchase-approvals': ['view', 'edit'],
-  '/inventory/stock': ['view', 'create', 'edit'],
+  '/inventory': ['view', 'create', 'edit'],
 };
 
 const normalizePath = (pathname: string) => {
@@ -74,9 +74,7 @@ const isUserRole = (role: string | null | undefined): role is UserRole =>
 export const canAccess = (user: AccessUser | null | undefined, pathname: string, method: string) => {
   const action = getActionForMethod(method);
   const modulePath = resolvePermissionModule(pathname);
-  if (!action || !modulePath) return false;
-
-  if (!user) return action === 'view';
+  if (!action || !modulePath || !user) return false;
 
   const normalizedRole = isUserRole(user.role) ? user.role : null;
   if (normalizedRole && rolePermissions[normalizedRole].includes(action)) {
@@ -89,8 +87,10 @@ export const canAccess = (user: AccessUser | null | undefined, pathname: string,
 
 export type AccessDecision = 'allow' | 'login' | 'forbid';
 
-const publicPathPrefixes = ['/', '/agent', '/api/agent/chat', '/api/auth', '/api/sys-setting/public', '/login'];
-const adminOnlyPathPrefixes = ['/admin/users', '/api/users'];
+const publicPathPrefixes = ['/api/auth', '/api/sys-setting/public', '/login'];
+const adminOnlyPathPrefixes = ['/admin/users', '/api/users', '/agent', '/api/agent', '/chat', '/api/chat', '/gemini', '/api/gemini'];
+// Everyone signed in reads system settings; only Admin changes them.
+const adminOnlyWritePathPrefixes = ['/api/sys-setting'];
 
 const matchesPrefix = (pathname: string, prefixes: string[]) =>
   prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
@@ -101,9 +101,15 @@ export const decideAccess = (
   method: string
 ): AccessDecision => {
   if (matchesPrefix(pathname, publicPathPrefixes)) return 'allow';
-  if (canAccess(null, pathname, method)) return 'allow';
   if (!user) return 'login';
   if (matchesPrefix(pathname, adminOnlyPathPrefixes) && user.role !== 'Admin') return 'forbid';
+  if (
+    matchesPrefix(pathname, adminOnlyWritePathPrefixes) &&
+    getActionForMethod(method) !== 'view' &&
+    user.role !== 'Admin'
+  ) {
+    return 'forbid';
+  }
   if (resolvePermissionModule(pathname) && !canAccess(user, pathname, method)) return 'forbid';
   return 'allow';
 };

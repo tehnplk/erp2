@@ -4,6 +4,8 @@ import { apiError, apiNotFound, apiSuccess, apiConflict } from '@/lib/api-respon
 import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, updateSysSettingSchema } from '@/lib/validation/schemas';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { invalidateCaches } from '@/lib/redis';
+import { requireAdmin } from '@/lib/require-admin';
 
 export async function GET(
   request: NextRequest,
@@ -36,6 +38,9 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const admin = await requireAdmin();
+  if ('response' in admin) return admin.response;
+
   try {
     const idResult = idParamSchema.safeParse(await params);
     if (!idResult.success) {
@@ -78,6 +83,7 @@ export async function PUT(
          RETURNING id, sys_name, sys_value, sys_value_detail, note`,
         [sysName, sysValue, sysValueDetail, note, numericId]
       );
+      await invalidateCaches();
 
       return apiSuccess(result.rows[0], 'System setting updated successfully');
     } catch (error) {
@@ -96,6 +102,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const admin = await requireAdmin();
+  if ('response' in admin) return admin.response;
+
   try {
     const idResult = idParamSchema.safeParse(await params);
     if (!idResult.success) {
@@ -109,6 +118,7 @@ export async function DELETE(
     }
 
     await pgQuery('DELETE FROM public.sys_setting WHERE id = $1', [numericId]);
+    await invalidateCaches();
     return apiSuccess({ id: numericId }, 'System setting deleted successfully');
   } catch (error) {
     console.error('Error deleting system setting:', error);

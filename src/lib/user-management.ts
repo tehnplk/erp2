@@ -188,7 +188,7 @@ export const updateUserRecord = async (
     'is_active = $6',
   ];
 
-  const nextPassword = input.password?.trim();
+  const nextPassword = input.password;
   if (nextPassword) {
     params.push(await dependencies.hashPassword(nextPassword));
     assignments.push(`password_hash = $${params.length}`);

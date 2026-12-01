@@ -1,4 +1,5 @@
 import { decideAccess } from '@/lib/access-control';
+import { getCurrentAuthUser } from '@/lib/users';
 import { getToken } from 'next-auth/jwt';
 import { NextResponse, type NextRequest } from 'next/server';
 
@@ -39,7 +40,8 @@ export async function middleware(request: NextRequest) {
     secureCookie,
     salt: secureCookie ? '__Secure-authjs.session-token' : 'authjs.session-token',
   });
-  if (!token) {
+  const currentUser = token?.providerId ? await getCurrentAuthUser(token.providerId) : null;
+  if (!currentUser) {
     if (isApiPath(pathname)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
@@ -50,7 +52,7 @@ export async function middleware(request: NextRequest) {
   }
 
   const decision = decideAccess(
-    { role: token.role, departmentId: token.departmentId },
+    { role: currentUser.role, departmentId: currentUser.department_id },
     pathname,
     request.method
   );
@@ -66,6 +68,7 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
+  runtime: 'nodejs',
   matcher: [
     /*
      * Match all request paths except for the ones starting with:

@@ -1,14 +1,19 @@
 import { NextRequest } from 'next/server';
-import { apiError, apiSuccess } from '@/lib/api-response';
-import { getConfiguredBudgetYear } from '@/lib/budget-year';
+import { auth } from '@/auth';
+import { apiError, apiForbidden, apiSuccess } from '@/lib/api-response';
 import {
-  InventoryIssueRuleError,
+  canIssueForDepartment,
+  diffIssueLines,
+  issueBudgetYear,
+  knownInventoryError,
+  lockStockLots,
   quotaUsageColumnsSql,
   reduceStockLot,
   restoreStockLot,
   validateIssueQuota,
 } from '@/lib/inventory-issue';
 import { pgPool, pgQuery } from '@/lib/pg';
+import { invalidateCaches } from '@/lib/redis';
 import { createInventoryIssueSchema, idParamSchema } from '@/lib/validation/schemas';
 
 export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -18,8 +23,6 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
     if (!idValidation.success) return apiError('Invalid id parameter', 400);
 
     const { id } = idValidation.data;
-
-    const currentBudgetYear = await getConfiguredBudgetYear(pgQuery);
 
     const issueResult = await pgQuery<{
       id: number;
@@ -107,7 +110,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
         WHERE iit.issue_id = $1
         ORDER BY iit.id ASC
       `,
-      [id, currentBudgetYear, issue.requesting_department_id]
+      [id, issueBudgetYear(issue.issue_date), issue.requesting_department_id]
     );
 
     return apiSuccess({
@@ -120,6 +123,8 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
   }
 }
 
+// Only lines that changed (removed, added, or with a new qty or lot) go back to stock and are
+// re-issued; untouched lines keep their value and are not re-checked against the quota.
 export async function PUT(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const client = await pgPool.connect();
   const query = (text: string, params?: unknown[]) => client.query(text, params);
@@ -139,6 +144,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
 
     const { id } = idValidation.data;
     const { issue_date, note, items } = validation.data;
+    const session = await auth();
 
     await client.query('BEGIN');
     inTransaction = true;
@@ -146,10 +152,11 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
     const issueResult = await client.query<{
       id: number;
       issue_no: string;
+      issue_date: string;
       requesting_department_id: number;
     }>(
       `
-        SELECT id, issue_no, requesting_department_id
+        SELECT id, issue_no, issue_date::text, requesting_department_id
         FROM public.inventory_issue
         WHERE id = $1
         FOR UPDATE
@@ -162,20 +169,16 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
       await client.query('ROLLBACK');
       return apiError('Issue not found', 404);
     }
-
-    const lockedRequestingDepartmentId = issue.requesting_department_id;
-    await validateIssueQuota(query, {
-      requestingDepartmentId: lockedRequestingDepartmentId,
-      issueDate: issue_date,
-      items: items.map((item) => ({ stock_lot_id: Number(item.stock_lot_id), issued_qty: Number(item.issued_qty) })),
-      excludeIssueId: id,
-    });
+    if (!canIssueForDepartment(session?.user, issue.requesting_department_id)) {
+      await client.query('ROLLBACK');
+      return apiForbidden('ไม่มีสิทธิ์แก้ไขใบเบิกจ่ายของหน่วยงานอื่น');
+    }
 
     const currentItemsResult = await client.query<{
       id: number;
       stock_lot_id: number;
-      issued_qty: string | number;
-      total_value: string | number;
+      issued_qty: number;
+      total_value: number;
       product_code: string;
       product_name: string;
     }>(
@@ -192,56 +195,61 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
         INNER JOIN public.product p ON p.id = isl.product_id
         WHERE iit.issue_id = $1
         ORDER BY iit.id ASC
-        FOR UPDATE OF iit, isl
+        FOR UPDATE OF iit
       `,
       [id]
     );
 
     const currentItems = currentItemsResult.rows;
-    for (const item of currentItems) {
+    const nextItems = items.map((item) => ({ stock_lot_id: Number(item.stock_lot_id), issued_qty: Number(item.issued_qty) }));
+    const { removed, added } = diffIssueLines(currentItems, nextItems);
+    await lockStockLots(query, [...removed, ...added].map((item) => Number(item.stock_lot_id)));
+
+    for (const item of removed) {
       await restoreStockLot(query, Number(item.stock_lot_id), Number(item.issued_qty), Number(item.total_value));
     }
-
-    await client.query(`DELETE FROM public.inventory_issue_item WHERE issue_id = $1`, [id]);
+    if (removed.length > 0) {
+      await client.query(`DELETE FROM public.inventory_issue_item WHERE id = ANY($1::int[])`, [removed.map((item) => item.id)]);
+    }
 
     const updateIssueResult = await client.query(
       `
         UPDATE public.inventory_issue
         SET issue_date = $2,
-            requesting_department_id = $3,
-            note = $4,
+            note = $3,
             updated_at = now()
         WHERE id = $1
       `,
-      [id, issue_date, lockedRequestingDepartmentId, note?.trim() || null]
+      [id, issue_date, note?.trim() || null]
     );
 
     if (updateIssueResult.rowCount === 0) {
       throw new Error('Failed to update issue header');
     }
 
-    const insertedItems: Array<{ stock_lot_id: number; issued_qty: number; unit_price: number; total_value: number }> = [];
-    for (const item of items) {
-      const qty = Number(item.issued_qty);
-      const reduced = await reduceStockLot(query, Number(item.stock_lot_id), qty);
-      insertedItems.push({
-        stock_lot_id: Number(item.stock_lot_id),
-        issued_qty: qty,
-        unit_price: reduced.unitPrice,
-        total_value: reduced.lineValue,
-      });
+    const budgetYearChanged = issueBudgetYear(issue.issue_date) !== issueBudgetYear(issue_date);
+    await validateIssueQuota(query, {
+      requestingDepartmentId: issue.requesting_department_id,
+      issueDate: issue_date,
+      items: budgetYearChanged ? nextItems : added,
+      excludeIssueId: budgetYearChanged ? id : undefined,
+    });
 
+    for (const item of added) {
+      const reduced = await reduceStockLot(query, item.stock_lot_id, item.issued_qty);
       await client.query(
         `
           INSERT INTO public.inventory_issue_item
             (issue_id, stock_lot_id, issued_qty, unit_price, total_value)
           VALUES ($1, $2, $3, $4, $5)
         `,
-        [id, Number(item.stock_lot_id), qty, reduced.unitPrice, reduced.lineValue]
+        [id, item.stock_lot_id, item.issued_qty, reduced.unitPrice, reduced.lineValue]
       );
     }
 
     await client.query('COMMIT');
+    inTransaction = false;
+    await invalidateCaches();
 
     const currentByLot = new Map<number, { qty: number; product_code: string; product_name: string }>();
     for (const item of currentItems) {
@@ -254,7 +262,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
     }
 
     const nextByLot = new Map<number, { qty: number }>();
-    for (const item of insertedItems) {
+    for (const item of nextItems) {
       const existing = nextByLot.get(item.stock_lot_id);
       nextByLot.set(item.stock_lot_id, { qty: (existing?.qty ?? 0) + item.issued_qty });
     }
@@ -262,7 +270,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
     const restoredMessages: string[] = [];
     for (const [stockLotId, current] of currentByLot.entries()) {
       const nextQty = nextByLot.get(stockLotId)?.qty ?? 0;
-      const returnedQty = Math.max(current.qty - nextQty, 0);
+      const returnedQty = Math.round(Math.max(current.qty - nextQty, 0) * 100) / 100;
       if (returnedQty > 0) {
         restoredMessages.push(`นำรายการสินค้า ${current.product_name} (${current.product_code}) กลับเข้าคลัง ${returnedQty} หน่วย`);
       }
@@ -281,9 +289,10 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
   } catch (error) {
     if (inTransaction) await client.query('ROLLBACK');
     console.error('Error updating inventory issue:', error);
+    const known = knownInventoryError(error);
     return apiError(
-      error instanceof Error ? error.message : 'Failed to update inventory issue',
-      error instanceof InventoryIssueRuleError ? 400 : 500
+      known?.message ?? (error instanceof Error ? error.message : 'Failed to update inventory issue'),
+      known?.status ?? 500
     );
   } finally {
     client.release();
@@ -300,18 +309,23 @@ export async function DELETE(_request: NextRequest, context: { params: Promise<{
     const idValidation = idParamSchema.safeParse(await context.params);
     if (!idValidation.success) return apiError('Invalid id parameter', 400);
     const { id } = idValidation.data;
+    const session = await auth();
 
     await client.query('BEGIN');
     inTransaction = true;
 
-    const issueResult = await client.query<{ issue_no: string }>(
-      `SELECT issue_no FROM public.inventory_issue WHERE id = $1 FOR UPDATE`,
+    const issueResult = await client.query<{ issue_no: string; requesting_department_id: number }>(
+      `SELECT issue_no, requesting_department_id FROM public.inventory_issue WHERE id = $1 FOR UPDATE`,
       [id]
     );
     const issue = issueResult.rows[0];
     if (!issue) {
       await client.query('ROLLBACK');
       return apiError('Issue not found', 404);
+    }
+    if (!canIssueForDepartment(session?.user, issue.requesting_department_id)) {
+      await client.query('ROLLBACK');
+      return apiForbidden('ไม่มีสิทธิ์ลบใบเบิกจ่ายของหน่วยงานอื่น');
     }
 
     const itemsResult = await client.query<{ stock_lot_id: number; issued_qty: number; total_value: number }>(
@@ -320,19 +334,23 @@ export async function DELETE(_request: NextRequest, context: { params: Promise<{
        WHERE issue_id = $1`,
       [id]
     );
+    await lockStockLots(query, itemsResult.rows.map((item) => Number(item.stock_lot_id)));
     for (const item of itemsResult.rows) {
       await restoreStockLot(query, Number(item.stock_lot_id), Number(item.issued_qty), Number(item.total_value));
     }
     await client.query(`DELETE FROM public.inventory_issue WHERE id = $1`, [id]);
     await client.query('COMMIT');
+    inTransaction = false;
+    await invalidateCaches();
 
     return apiSuccess({ id, issue_no: issue.issue_no }, `ลบใบเบิกจ่าย ${issue.issue_no} และคืนสินค้าเข้าคลังแล้ว`);
   } catch (error) {
     if (inTransaction) await client.query('ROLLBACK');
     console.error('Error deleting inventory issue:', error);
+    const known = knownInventoryError(error);
     return apiError(
-      error instanceof Error ? error.message : 'Failed to delete inventory issue',
-      error instanceof InventoryIssueRuleError ? 400 : 500
+      known?.message ?? (error instanceof Error ? error.message : 'Failed to delete inventory issue'),
+      known?.status ?? 500
     );
   } finally {
     client.release();

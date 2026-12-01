@@ -1,7 +1,7 @@
 ﻿import { NextRequest } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { apiSuccess, apiError } from '@/lib/api-response';
-import { cacheGet, cacheSet, cacheDelByPattern } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateCaches } from '@/lib/redis';
 import { validateRequest, validateQuery } from '@/lib/validation/validate';
 import { createDepartmentSchema, departmentQuerySchema } from '@/lib/validation/schemas';
 import { runListQuery } from '@/lib/list-query';
@@ -73,8 +73,7 @@ export async function POST(request: NextRequest) {
         [validation.data.name.trim(), validation.data.department_code.trim(), validation.data.is_active ?? true]
       );
 
-      await cacheDelByPattern('erp:departments:list:*');
-      await cacheDelByPattern('erp:usage_plans:filters*');
+      await invalidateCaches();
 
       return apiSuccess(result.rows[0], 'Department created successfully', undefined, 201);
     } catch (error) {

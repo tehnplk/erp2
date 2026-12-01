@@ -1,9 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pgQuery } from '@/lib/pg';
-import { cacheDel, cacheGet, cacheSet, cacheDelByPattern } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateCaches } from '@/lib/redis';
 import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, updateDepartmentSchema } from '@/lib/validation/schemas';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { isForeignKeyViolation, referenceConflict, referencedConflictMessage } from '@/lib/master-references';
+
+const departmentCodeReference = (code: string | null) => ({
+  label: 'แผนการใช้',
+  table: 'usage_plan',
+  column: 'requesting_dept_code',
+  value: code,
+});
 
 // GET /api/departments/[id] - Get a specific department
 export async function GET(
@@ -70,13 +78,19 @@ export async function PUT(
     }
     const { name, department_code: departmentCode, is_active: isActive } = validation.data;
 
-    const existingResult = await pgQuery('SELECT id FROM public.department WHERE id = $1 LIMIT 1', [numericId]);
+    const existingResult = await pgQuery('SELECT id, department_code FROM public.department WHERE id = $1 LIMIT 1', [numericId]);
+    const existing = existingResult.rows[0];
 
-    if (existingResult.rows.length === 0) {
+    if (!existing) {
       return NextResponse.json(
         { error: 'Department not found' },
         { status: 404 }
       );
+    }
+
+    if (existing.department_code && existing.department_code !== departmentCode.trim()) {
+      const blocked = await referenceConflict('เปลี่ยนรหัสแผนก', [departmentCodeReference(existing.department_code)]);
+      if (blocked) return blocked;
     }
 
     try {
@@ -85,9 +99,7 @@ export async function PUT(
         [name.trim(), departmentCode.trim(), isActive ?? true, numericId]
       );
 
-      await cacheDelByPattern('erp:departments:list:*');
-      await cacheDelByPattern('erp:usage_plans:filters*');
-      await cacheDel(`erp:departments:detail:${numericId}`);
+      await invalidateCaches();
       return NextResponse.json(updatedResult.rows[0]);
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -119,25 +131,36 @@ export async function DELETE(
     }
     const numericId = idResult.data.id;
 
-    const existingResult = await pgQuery('SELECT id FROM public.department WHERE id = $1 LIMIT 1', [numericId]);
+    const existingResult = await pgQuery('SELECT id, department_code FROM public.department WHERE id = $1 LIMIT 1', [numericId]);
+    const existing = existingResult.rows[0];
 
-    if (existingResult.rows.length === 0) {
+    if (!existing) {
       return NextResponse.json(
         { error: 'Department not found' },
         { status: 404 }
       );
     }
 
+    const blocked = await referenceConflict('ลบแผนก', [
+      departmentCodeReference(existing.department_code),
+      { label: 'ใบเบิกจ่าย', table: 'inventory_issue', column: 'requesting_department_id', value: numericId },
+      { label: 'ผู้ใช้งาน', table: 'users', column: 'department_id', value: numericId },
+      { label: 'สินค้า (หน่วยงานจัดซื้อ)', table: 'product', column: 'purchase_department_id', value: numericId },
+      { label: 'อนุมัติจัดซื้อ', table: 'purchase_approval_detail', column: 'purchase_department_id', value: numericId },
+    ]);
+    if (blocked) return blocked;
+
     await pgQuery('DELETE FROM public.department WHERE id = $1', [numericId]);
-    await cacheDelByPattern('erp:departments:list:*');
-    await cacheDelByPattern('erp:usage_plans:filters*');
-    await cacheDel(`erp:departments:detail:${numericId}`);
+    await invalidateCaches();
 
     return NextResponse.json(
       { message: 'Department deleted successfully' },
       { status: 200 }
     );
   } catch (error) {
+    if (isForeignKeyViolation(error)) {
+      return NextResponse.json({ error: referencedConflictMessage('ลบแผนก') }, { status: 409 });
+    }
     console.error('Error deleting department:', error);
     return NextResponse.json(
       { error: 'Failed to delete department' },

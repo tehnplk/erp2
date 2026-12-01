@@ -2,7 +2,9 @@
 import { pgPool, pgQuery } from '@/lib/pg';
 import { apiError, apiSuccess } from '@/lib/api-response';
 import { USAGE_PLAN_LIMIT_MESSAGE, claimUsagePlanSequence } from '@/lib/usage-plan';
-import { forbidOtherDepartment, invalidateUsagePlanCaches, requireUsagePlanActor } from '@/lib/usage-plan-server';
+import { invalidateCaches } from '@/lib/redis';
+import { pgConflictMessage } from '@/lib/purchase-approval';
+import { forbidOtherDepartment, requireUsagePlanActor } from '@/lib/usage-plan-server';
 
 const MAX_PRODUCTS = 30;
 
@@ -85,7 +87,7 @@ export async function POST(request: NextRequest) {
     const requestingDeptCode = (body?.requesting_dept_code || '').trim();
     const category = (body?.category || '').trim();
     const budgetYear = Number(body?.budget_year);
-    const qty = Number(body?.purchase_qty);
+    const qty = Math.round(Number(body?.purchase_qty) * 100) / 100;
 
     if (!productCode) {
       return apiError('กรุณาเลือกรหัสสินค้า', 400);
@@ -156,7 +158,7 @@ export async function POST(request: NextRequest) {
            (product_code, requested_amount, requesting_dept_code, plan_flag, approved_quota, budget_year, sequence_no)
          VALUES ($1, $2, $3, 'นอกแผน', $2, $4, $5)
          RETURNING id`,
-        [productCode, Math.trunc(qty), requestingDeptCode, Math.trunc(budgetYear), sequenceNo],
+        [productCode, qty, requestingDeptCode, Math.trunc(budgetYear), sequenceNo],
       );
       await client.query('COMMIT');
       usagePlanId = usageInsert.rows[0]?.id;
@@ -170,7 +172,7 @@ export async function POST(request: NextRequest) {
       return apiError('ไม่สามารถสร้าง usage plan นอกแผนได้', 500);
     }
 
-    await invalidateUsagePlanCaches();
+    await invalidateCaches();
 
     return apiSuccess(
       {
@@ -182,6 +184,10 @@ export async function POST(request: NextRequest) {
       201,
     );
   } catch (error) {
+    const conflict = pgConflictMessage(error);
+    if (conflict) {
+      return apiError(conflict, 409);
+    }
     console.error('Error creating out-of-plan purchase plan:', error);
     return apiError('Failed to create out-of-plan purchase plan');
   }

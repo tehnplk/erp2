@@ -9,6 +9,9 @@ import { ArrowUpDown, ChevronDown, ChevronRight, Save, X, Trash2, Edit, FileText
 import { useSysSetting } from '@/hooks/use-sys-setting';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { useGridState, writeGridParams } from '@/hooks/use-grid-state';
+import { useSession } from 'next-auth/react';
+import { canActOnAnyDepartment } from '@/lib/access-control';
+import { thaiBahtText } from '@/lib/thai-baht-text';
 
 const GRID_DEFAULTS = { sortBy: 'created_at', sortOrder: 'desc' } as const;
 const DEFAULT_DOC_NO = 'พล. 0733.301/พิเศษ';
@@ -78,8 +81,6 @@ interface PurchaseApprovalSubItem {
   total_value?: number;
   plan_budget_year?: number;
   usage_plan_dept?: string;
-  purchase_qty?: number;
-  purchase_value?: number;
 }
 
 const getApprovalDepartmentLabel = (group?: PurchaseApprovalGroup | null) => {
@@ -112,6 +113,10 @@ const getPlanFlagBadgeClass = (planFlag?: string | null) => {
 
 function PurchaseApprovalsPageContent() {
   const { canEdit, canDelete } = useAllowedActions('/purchase-approvals');
+  const { data: session } = useSession();
+  const canReview = canEdit && canActOnAnyDepartment(session?.user?.role);
+  const dataRequestIdRef = useRef(0);
+  const summaryRequestIdRef = useRef(0);
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -305,6 +310,7 @@ function PurchaseApprovalsPageContent() {
   const documentPreviewCategoryLabel = getApprovalCategoryLabel(documentPreview);
 
   const fetchData = async () => {
+    const requestId = ++dataRequestIdRef.current;
     try {
       setLoading(true);
       const params = new URLSearchParams();
@@ -322,6 +328,7 @@ function PurchaseApprovalsPageContent() {
       const res = await fetch(`/api/purchase-approvals/grouped?${params.toString()}`);
       if (!res.ok) throw new Error('fetch failed');
       const data = await res.json();
+      if (requestId !== dataRequestIdRef.current) return;
       setItems(data.data || data.items || []);
       setTotalCount(data.totalCount || 0);
       if (data.page && data.page !== page) {
@@ -330,11 +337,14 @@ function PurchaseApprovalsPageContent() {
       if (data.page_size && data.page_size !== pageSize) {
         setPageSize(data.page_size);
       }
-    } catch (e) { console.error(e); } finally { setLoading(false); }
+    } catch (e) { console.error(e); } finally {
+      if (requestId === dataRequestIdRef.current) setLoading(false);
+    }
   };
 
   // Fetch full filtered dataset for summary (independent of pagination)
   const fetchSummaryData = async () => {
+    const requestId = ++summaryRequestIdRef.current;
     try {
       const params = new URLSearchParams();
       if (nameFilter) params.append('product_name', nameFilter);
@@ -349,6 +359,7 @@ function PurchaseApprovalsPageContent() {
       const res = await fetch(`/api/purchase-approvals/grouped?${params.toString()}`);
       if (!res.ok) return;
       const data = await res.json();
+      if (requestId !== summaryRequestIdRef.current) return;
       setSummaryItems(data.data || data.items || []);
     } catch (e) {
       console.error(e);
@@ -399,34 +410,16 @@ function PurchaseApprovalsPageContent() {
     setExpandedRows(newExpanded);
   };
 
-  const formatDateTime = (value?: string) => {
-    if (!value) return '-';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return value;
-    // Convert UTC to Thailand time by adding 7 hours
-    const thailandTime = new Date(date.getTime() + (7 * 60 * 60 * 1000));
-    return thailandTime.toLocaleString('th-TH', {
-      timeZone: 'Asia/Bangkok',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false
-    });
-  };
-
   const formatDate = (value?: string) => {
     if (!value) return '-';
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    // Convert UTC to Thailand time by adding 7 hours
-    const thailandTime = new Date(date.getTime() + (7 * 60 * 60 * 1000));
-    const day = thailandTime.getDate().toString().padStart(2, '0');
-    const month = (thailandTime.getMonth() + 1).toString().padStart(2, '0');
-    const year = thailandTime.getFullYear() + 543; // Convert to Buddhist year
-    return `${day}/${month}/${year}`;
+    return new Intl.DateTimeFormat('th-TH-u-ca-buddhist-nu-latn', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      timeZone: 'Asia/Bangkok',
+    }).format(date);
   };
 
   const formatMoney = (value?: number | string) => {
@@ -450,80 +443,17 @@ function PurchaseApprovalsPageContent() {
     if (!value) return '-';
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    // Convert UTC to Thailand time by adding 7 hours
-    const thailandTime = new Date(date.getTime() + (7 * 60 * 60 * 1000));
     return new Intl.DateTimeFormat('th-TH-u-ca-buddhist-nu-latn', {
       day: 'numeric',
       month: 'long',
       year: 'numeric',
       timeZone: 'Asia/Bangkok',
-    }).format(thailandTime);
+    }).format(date);
   };
 
   const normalizeThaiDigitsToArabic = (value?: string) => {
     if (!value) return '';
     return value.replace(/[๐-๙]/g, (digit) => THAI_TO_ARABIC_DIGITS[digit] || digit);
-  };
-
-  const convertNumberToThaiText = (value?: number | string) => {
-    const amount = Number(value || 0);
-    if (!Number.isFinite(amount)) {
-      return '';
-    }
-
-    const numberText = ['ศูนย์', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
-    const positionText = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน', 'ล้าน'];
-
-    const convertInteger = (num: number): string => {
-      if (num === 0) return '';
-
-      if (num >= 1000000) {
-        const millionPart = Math.floor(num / 1000000);
-        const remainder = num % 1000000;
-        return `${convertInteger(millionPart)}ล้าน${convertInteger(remainder)}`;
-      }
-
-      const digits = String(num).split('').map(Number);
-      let text = '';
-
-      digits.forEach((digit, index) => {
-        if (digit === 0) return;
-        const position = digits.length - index - 1;
-
-        if (position === 1) {
-          if (digit === 1) {
-            text += 'สิบ';
-            return;
-          }
-          if (digit === 2) {
-            text += 'ยี่สิบ';
-            return;
-          }
-          text += `${numberText[digit]}สิบ`;
-          return;
-        }
-
-        if (position === 0 && digit === 1 && digits.length > 1) {
-          text += 'เอ็ด';
-          return;
-        }
-
-        text += `${numberText[digit]}${positionText[position]}`;
-      });
-
-      return text;
-    };
-
-    const integerPart = Math.floor(amount);
-    const satangPart = Math.round((amount - integerPart) * 100);
-
-    const bahtText = integerPart === 0 ? 'ศูนย์บาท' : `${convertInteger(integerPart)}บาท`;
-
-    if (satangPart === 0) {
-      return `${bahtText}ถ้วน`;
-    }
-
-    return `${bahtText}${convertInteger(satangPart)}สตางค์`;
   };
 
   const handlePrintDocument = () => {
@@ -777,7 +707,7 @@ function PurchaseApprovalsPageContent() {
                 alignment: AlignmentType.JUSTIFIED,
                 children: [
                   createDocxTextRun({
-                    text: `ตามที่โรงพยาบาลวังทองได้รับการอนุมัติแผนจัดซื้อ/จัดจ้าง ${documentCategoryLabel} ตามแผนจัดซื้อ${documentCategoryLabel} ปีงบประมาณ ${documentPreview.budget_year || '-'} นั้น ในการนี้ ${documentDepartmentLabel} ขออนุมัติจัดซื้อ/จัดจ้าง ${documentCategoryLabel} เพื่อให้บริการหรือสนับสนุนการจัดบริการของโรงพยาบาล โดยเบิกจ่ายจาก เงินบำรุงโรงพยาบาล จำนวน ${documentPreview.item_count || 0} รายการ เป็นจำนวนเงินทั้งสิ้น ${formatMoney(documentPreview.total_amount)} บาท (${convertNumberToThaiText(documentPreview.total_amount)}) ดังรายการต่อไปนี้`,
+                    text: `ตามที่โรงพยาบาลวังทองได้รับการอนุมัติแผนจัดซื้อ/จัดจ้าง ${documentCategoryLabel} ตามแผนจัดซื้อ${documentCategoryLabel} ปีงบประมาณ ${documentPreview.budget_year || '-'} นั้น ในการนี้ ${documentDepartmentLabel} ขออนุมัติจัดซื้อ/จัดจ้าง ${documentCategoryLabel} เพื่อให้บริการหรือสนับสนุนการจัดบริการของโรงพยาบาล โดยเบิกจ่ายจาก เงินบำรุงโรงพยาบาล จำนวน ${documentPreview.item_count || 0} รายการ เป็นจำนวนเงินทั้งสิ้น ${formatMoney(documentPreview.total_amount)} บาท (${thaiBahtText(documentPreview.total_amount)}) ดังรายการต่อไปนี้`,
                     size: 30,
                   }),
                 ],
@@ -926,7 +856,7 @@ function PurchaseApprovalsPageContent() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to update purchase approval');
+        throw new Error((await response.json().catch(() => null))?.error || 'Failed to update purchase approval');
       }
 
       await Swal.fire({
@@ -973,7 +903,7 @@ function PurchaseApprovalsPageContent() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to delete purchase approval');
+        throw new Error((await response.json().catch(() => null))?.error || 'Failed to delete purchase approval');
       }
 
       await Swal.fire({
@@ -995,7 +925,7 @@ function PurchaseApprovalsPageContent() {
   };
 
   const handleApprove = async () => {
-    if (!canEdit) return;
+    if (!canReview) return;
     if (!documentPreview) {
       return;
     }
@@ -1026,7 +956,7 @@ function PurchaseApprovalsPageContent() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to approve purchase approval');
+        throw new Error((await response.json().catch(() => null))?.error || 'Failed to approve purchase approval');
       }
 
       await Swal.fire({
@@ -1055,7 +985,7 @@ function PurchaseApprovalsPageContent() {
   };
 
   const handleReject = async () => {
-    if (!canEdit) return;
+    if (!canReview) return;
     if (!documentPreview) {
       return;
     }
@@ -1086,7 +1016,7 @@ function PurchaseApprovalsPageContent() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to reject purchase approval');
+        throw new Error((await response.json().catch(() => null))?.error || 'Failed to reject purchase approval');
       }
 
       await Swal.fire({
@@ -1156,7 +1086,7 @@ function PurchaseApprovalsPageContent() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to pending purchase approval');
+        throw new Error((await response.json().catch(() => null))?.error || 'Failed to pending purchase approval');
       }
 
       await Swal.fire({
@@ -1231,7 +1161,7 @@ function PurchaseApprovalsPageContent() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to toggle purchase approval status');
+        throw new Error((await response.json().catch(() => null))?.error || 'Failed to toggle purchase approval status');
       }
 
       await Swal.fire({
@@ -1714,6 +1644,7 @@ function PurchaseApprovalsPageContent() {
           <div className="mx-auto w-full max-w-[230mm] print-document-only">
             <div className="print-hide sticky top-0 z-20 mb-3 flex items-center justify-between rounded-lg border border-gray-200 bg-white px-4 py-2 shadow">
               <div className="flex items-center gap-2">
+                {canReview && (
                 <button
                   type="button"
                   onClick={handleReject}
@@ -1727,6 +1658,7 @@ function PurchaseApprovalsPageContent() {
                   <XCircle className="h-4 w-4" />
                   ไม่อนุมัติ
                 </button>
+                )}
                 <button
                   type="button"
                   onClick={handlePending}
@@ -1740,6 +1672,7 @@ function PurchaseApprovalsPageContent() {
                   <Clock className="h-4 w-4" />
                   พักไว้
                 </button>
+                {canReview && (
                 <button
                   type="button"
                   onClick={handleApprove}
@@ -1753,6 +1686,7 @@ function PurchaseApprovalsPageContent() {
                   <CheckCircle className="h-4 w-4" />
                   อนุมัติ
                 </button>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -1833,7 +1767,7 @@ function PurchaseApprovalsPageContent() {
                 ตามที่โรงพยาบาลวังทองได้รับการอนุมัติแผนจัดซื้อ/จัดจ้าง {documentPreviewCategoryLabel} ตามแผนจัดซื้อ{documentPreviewCategoryLabel} ปีงบประมาณ{' '}
                 {documentPreview.budget_year || '-'} นั้น ในการนี้ {documentPreviewDepartmentLabel} ขออนุมัติจัดซื้อ/จัดจ้าง {documentPreviewCategoryLabel}
                 เพื่อให้บริการหรือสนับสนุนการจัดบริการของโรงพยาบาล โดยเบิกจ่ายจาก เงินบำรุงโรงพยาบาล จำนวน{' '}
-                {documentPreview.item_count || 0} รายการ เป็นจำนวนเงินทั้งสิ้น {formatMoney(documentPreview.total_amount)} บาท ({convertNumberToThaiText(documentPreview.total_amount)})
+                {documentPreview.item_count || 0} รายการ เป็นจำนวนเงินทั้งสิ้น {formatMoney(documentPreview.total_amount)} บาท ({thaiBahtText(documentPreview.total_amount)})
                 ดังรายการต่อไปนี้
               </p>
 

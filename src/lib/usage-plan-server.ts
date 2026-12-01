@@ -2,7 +2,6 @@ import { auth } from '@/auth';
 import { canActOnDepartment, type DepartmentScopedUser } from '@/lib/access-control';
 import { apiForbidden, apiUnauthorized } from '@/lib/api-response';
 import { pgQuery } from '@/lib/pg';
-import { cacheDelByPattern } from '@/lib/redis';
 
 export async function requireUsagePlanActor() {
   const session = await auth();
@@ -30,12 +29,3 @@ export const forbidOtherDepartment = (
   departmentCodes.every((code) => canActOnDepartment(actor, code))
     ? null
     : apiForbidden('ไม่มีสิทธิ์จัดการแผนการใช้ของหน่วยงานอื่น');
-
-export const invalidateUsagePlanCaches = () =>
-  Promise.all([
-    cacheDelByPattern('erp:purchase:plans:list:*'),
-    cacheDelByPattern('erp:purchase:plans:filters*'),
-    cacheDelByPattern('erp:purchase:approvals:list:*'),
-    cacheDelByPattern('erp:purchase:approvals:filters*'),
-    cacheDelByPattern('erp:usage_plans:filters*'),
-  ]);

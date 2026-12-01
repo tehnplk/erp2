@@ -23,9 +23,10 @@ test('resolves app and API paths to documented permission modules', () => {
   assert.equal(resolvePermissionModule('/api/products/12'), '/products');
   assert.equal(resolvePermissionModule('/api/categories'), '/categories');
   assert.equal(resolvePermissionModule('/settings/products'), null);
-  assert.equal(resolvePermissionModule('/api/inventory/stock/lots'), '/inventory/stock');
-  assert.equal(resolvePermissionModule('/inventory/stock'), '/inventory/stock');
-  assert.equal(resolvePermissionModule('/inventory/receipts'), null);
+  assert.equal(resolvePermissionModule('/api/inventory/stock/lots'), '/inventory');
+  assert.equal(resolvePermissionModule('/inventory/stock'), '/inventory');
+  assert.equal(resolvePermissionModule('/api/inventory/receipts/3'), '/inventory');
+  assert.equal(resolvePermissionModule('/api/inventory/issues'), '/inventory');
 });
 
 test('applies Admin Manager and User role permissions from detail_improve.md', () => {
@@ -36,14 +37,19 @@ test('applies Admin Manager and User role permissions from detail_improve.md', (
   assert.equal(canAccess({ role: 'User' }, '/api/products', 'POST'), false);
 });
 
-test('allows unauthenticated users to view documented modules only', () => {
-  assert.equal(canAccess(null, '/api/products', 'GET'), true);
-  assert.equal(canAccess(null, '/api/categories', 'GET'), true);
-  assert.equal(canAccess(null, '/api/products', 'POST'), false);
-  assert.equal(canAccess(null, '/settings/products', 'GET'), false);
-  assert.equal(canAccess(null, '/api/inventory/stock', 'HEAD'), true);
-  assert.equal(canAccess(null, '/api/inventory/stock', 'DELETE'), false);
-  assert.equal(canAccess(null, '/api/inventory/receipts', 'GET'), false);
+test('gives unauthenticated users nothing', () => {
+  assert.equal(canAccess(null, '/api/products', 'GET'), false);
+  assert.equal(canAccess(null, '/api/purchase-approvals', 'GET'), false);
+  assert.equal(canAccess(null, '/api/inventory/stock', 'HEAD'), false);
+});
+
+test('enforces role permissions on every inventory API', () => {
+  const userWithoutDepartment = { role: 'User', departmentId: null };
+  const manager = { role: 'Manager', departmentId: null };
+  assert.equal(canAccess(userWithoutDepartment, '/api/inventory/receipts', 'POST'), false);
+  assert.equal(canAccess(userWithoutDepartment, '/api/inventory/issues/4', 'DELETE'), false);
+  assert.equal(canAccess(manager, '/api/inventory/receipts/4', 'DELETE'), false);
+  assert.equal(canAccess({ role: 'Admin' }, '/api/inventory/receipts/4', 'DELETE'), true);
 });
 
 test('adds department-match permissions only on department-scoped modules', () => {
@@ -55,6 +61,7 @@ test('adds department-match permissions only on department-scoped modules', () =
   assert.equal(canAccess(matchedDepartmentUser, '/api/purchase-plans', 'POST'), true);
   assert.equal(canAccess(matchedDepartmentUser, '/api/purchase-approvals/2', 'PATCH'), true);
   assert.equal(canAccess(matchedDepartmentUser, '/api/inventory/stock', 'POST'), true);
+  assert.equal(canAccess(matchedDepartmentUser, '/api/inventory/issues', 'POST'), true);
   assert.equal(canAccess(matchedDepartmentUser, '/api/products', 'POST'), false);
   assert.equal(canAccess(userWithoutDepartmentMatch, '/api/purchase-plans', 'POST'), false);
 });
@@ -64,13 +71,23 @@ test('decideAccess gives the route decision the middleware enforces', () => {
   const manager = { role: 'Manager', departmentId: null };
   const userWithDepartment = { role: 'User', departmentId: 1 };
   const cases = [
-    [null, '/', 'GET', 'allow'],
+    [null, '/', 'GET', 'login'],
     [null, '/login', 'GET', 'allow'],
-    [null, '/agent', 'GET', 'allow'],
-    [null, '/api/agent/chat', 'POST', 'allow'],
+    [null, '/api/auth/session', 'GET', 'allow'],
+    [null, '/agent', 'GET', 'login'],
+    [null, '/api/agent/chat', 'POST', 'login'],
     [null, '/api/sys-setting/public', 'GET', 'allow'],
-    [null, '/api/products', 'GET', 'allow'],
+    [null, '/api/products', 'GET', 'login'],
+    [null, '/api/purchase-approvals/grouped', 'GET', 'login'],
     [null, '/api/products', 'POST', 'login'],
+    [userWithDepartment, '/', 'GET', 'allow'],
+    [manager, '/api/agent/chat', 'POST', 'forbid'],
+    [manager, '/api/gemini', 'POST', 'forbid'],
+    [admin, '/api/agent/chat', 'POST', 'allow'],
+    [manager, '/api/sys-setting/1', 'PUT', 'forbid'],
+    [manager, '/api/sys-setting', 'GET', 'allow'],
+    [admin, '/api/sys-setting/1', 'PUT', 'allow'],
+    [userWithDepartment, '/api/inventory/receipts/2', 'DELETE', 'forbid'],
     [null, '/settings/products', 'GET', 'login'],
     [null, '/api/sys-setting', 'GET', 'login'],
     [null, '/api/inventory/issues', 'GET', 'login'],
@@ -83,7 +100,7 @@ test('decideAccess gives the route decision the middleware enforces', () => {
     [userWithDepartment, '/api/usage-plans', 'POST', 'forbid'],
     [userWithDepartment, '/api/usage-plans/2', 'DELETE', 'forbid'],
     [userWithDepartment, '/api/inventory/issues', 'POST', 'allow'],
-    [userWithDepartment, '/api/sys-setting/1', 'PUT', 'allow'],
+    [userWithDepartment, '/api/sys-setting/1', 'PUT', 'forbid'],
   ];
 
   for (const [user, pathname, method, expected] of cases) {

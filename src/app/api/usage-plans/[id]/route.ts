@@ -3,9 +3,16 @@ import { pgPool, pgQuery } from '@/lib/pg';
 import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, update_usage_plan_schema } from '@/lib/validation/schemas';
 import { getConfiguredBudgetYear } from '@/lib/budget-year';
-import { normalizePurchasePlanFlag, usagePlanHasPurchaseApproval, usagePlanHasPurchaseApprovalSql } from '@/lib/purchase-plan';
-import { USAGE_PLAN_LIMIT_MESSAGE, checkProductsAllowPlanFlag, claimUsagePlanSequence } from '@/lib/usage-plan';
-import { forbidOtherDepartment, invalidateUsagePlanCaches, requireUsagePlanActor } from '@/lib/usage-plan-server';
+import { normalizePurchasePlanFlag, usagePlanHasPurchaseApproval } from '@/lib/purchase-plan';
+import { invalidateCaches } from '@/lib/redis';
+import {
+  USAGE_PLAN_COLUMNS_SQL,
+  USAGE_PLAN_FROM_SQL,
+  USAGE_PLAN_LIMIT_MESSAGE,
+  checkPlannableProducts,
+  claimUsagePlanSequence,
+} from '@/lib/usage-plan';
+import { forbidOtherDepartment, requireUsagePlanActor } from '@/lib/usage-plan-server';
 
 type UsagePlanRecord = {
   id: number;
@@ -101,18 +108,6 @@ export async function PUT(
       await client.query('ROLLBACK');
       return NextResponse.json({ error: 'เฉพาะ Admin เท่านั้นที่เปลี่ยนในแผน/นอกแผนได้' }, { status: 403 });
     }
-    // The approval document is matched by plan_flag, so flipping it would orphan the approval.
-    if (planFlagChanged && (await usagePlanHasPurchaseApproval(query, numericId))) {
-      await client.query('ROLLBACK');
-      return NextResponse.json({ error: 'เปลี่ยนในแผน/นอกแผนไม่ได้ เพราะมีเอกสารอนุมัติแล้ว' }, { status: 400 });
-    }
-    if ((planFlagChanged || nextData.product_code !== currentUsagePlan.product_code) && nextData.product_code) {
-      const flagError = await checkProductsAllowPlanFlag(query, [nextData.product_code], nextData.plan_flag);
-      if (flagError) {
-        await client.query('ROLLBACK');
-        return NextResponse.json({ error: flagError }, { status: 400 });
-      }
-    }
 
     if (nextData.budget_year === null || nextData.budget_year === undefined) {
       nextData.budget_year = currentUsagePlan.budget_year ?? (await getConfiguredBudgetYear(query));
@@ -122,19 +117,36 @@ export async function PUT(
       nextData.sequence_no = currentUsagePlan.sequence_no ?? 1;
     }
 
+    const productChanged = nextData.product_code !== currentUsagePlan.product_code;
     const identityChanged =
+      productChanged ||
       nextData.budget_year !== currentUsagePlan.budget_year ||
-      nextData.requesting_dept_code !== currentUsagePlan.requesting_dept_code ||
-      nextData.product_code !== currentUsagePlan.product_code;
+      nextData.requesting_dept_code !== currentUsagePlan.requesting_dept_code;
     const sequenceChanged = nextData.sequence_no !== currentUsagePlan.sequence_no;
+
+    // An approval already counts this row under its key, so moving the row to another key would orphan that approval.
+    if ((planFlagChanged || identityChanged) && (await usagePlanHasPurchaseApproval(query, numericId))) {
+      await client.query('ROLLBACK');
+      return NextResponse.json(
+        { error: 'แก้ไขสินค้า ปีงบ หน่วยงาน หรือในแผน/นอกแผนไม่ได้ เพราะมีเอกสารอนุมัติแล้ว' },
+        { status: 400 }
+      );
+    }
+    if ((planFlagChanged || productChanged) && nextData.product_code) {
+      const productError = await checkPlannableProducts(query, [nextData.product_code], nextData.plan_flag);
+      if (productError) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({ error: productError }, { status: 400 });
+      }
+    }
 
     if (identityChanged || sequenceChanged) {
       const claimedSequenceNo = await claimUsagePlanSequence(
         query,
         {
           budgetYear: nextData.budget_year,
-          requestingDeptCode: nextData.requesting_dept_code || null,
-          productCode: nextData.product_code || null,
+          requestingDeptCode: nextData.requesting_dept_code,
+          productCode: nextData.product_code,
         },
         nextData.sequence_no,
         numericId
@@ -185,36 +197,12 @@ export async function PUT(
     );
 
     const usagePlan = await client.query(
-      `SELECT
-        up.id,
-        up.product_code,
-        p.name AS product_name,
-        p.category,
-        c.type,
-        c.subtype,
-        up.requested_amount::float8 AS requested_amount,
-        p.unit,
-        COALESCE(p.cost_price, 0)::float8 AS price_per_unit,
-        up.requesting_dept_code,
-        COALESCE(d.name, up.requesting_dept_code) AS requesting_dept,
-        COALESCE(up.plan_flag, 'ในแผน') AS plan_flag,
-        up.approved_quota::float8 AS approved_quota,
-        up.budget_year,
-        up.sequence_no,
-        up.created_at,
-        up.updated_at,
-        ${usagePlanHasPurchaseApprovalSql('up')} AS has_purchase_approval
-      FROM public.usage_plan up
-      LEFT JOIN public.product p ON p.code = up.product_code
-      LEFT JOIN public.department d ON d.department_code = up.requesting_dept_code
-      LEFT JOIN public.category c ON c.category = p.category
-      WHERE up.id = $1
-      LIMIT 1`,
+      `SELECT ${USAGE_PLAN_COLUMNS_SQL} ${USAGE_PLAN_FROM_SQL} WHERE up.id = $1`,
       [numericId]
     );
 
     await client.query('COMMIT');
-    await invalidateUsagePlanCaches();
+    await invalidateCaches();
 
     return NextResponse.json(usagePlan.rows[0] || currentUsagePlan);
   } catch (error) {
@@ -270,7 +258,7 @@ export async function DELETE(
 
     await pgQuery('DELETE FROM public.usage_plan WHERE id = $1', [numericId]);
 
-    await invalidateUsagePlanCaches();
+    await invalidateCaches();
 
     return NextResponse.json({ message: 'Usage plan deleted successfully' });
   } catch (error) {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseBudgetYear } from '@/lib/budget-year';
 
 // Common validation patterns
 const positiveNumber = z.union([z.string(), z.number()]).transform((val) => Number(val)).pipe(z.number().min(0));
@@ -36,9 +37,7 @@ export const createProductSchema = z.object({
   allow_out_of_plan: z.boolean().optional()
 });
 
-export const updateProductSchema = createProductSchema.partial().extend({
-  code: nonEmptyString.optional(),
-});
+export const updateProductSchema = createProductSchema.partial();
 
 export const productQuerySchema = z.object({
   code: z.string().optional(),
@@ -116,6 +115,7 @@ export const inventoryStockQuerySchema = z.object({
 export const inventoryStockLotQuerySchema = z.object({
   product_id: z.coerce.number().int().positive().optional(),
   requesting_department_id: z.coerce.number().int().positive().optional(),
+  issue_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   search: z.string().optional(),
   category: z.string().optional(),
   product_type: z.string().optional(),
@@ -145,7 +145,7 @@ export const createInventoryIssueSchema = z.object({
   items: z.array(
     z.object({
       stock_lot_id: z.coerce.number().int().positive(),
-      issued_qty: z.coerce.number().int().positive(),
+      issued_qty: z.coerce.number().positive().multipleOf(0.01),
     })
   ).min(1),
 });
@@ -206,6 +206,8 @@ export const inventoryReceiptQuerySchema = z.object({
   ...paginationFields,
 });
 
+const receivedQtyInput = z.coerce.number().transform((value) => Math.round(value * 100) / 100).pipe(z.number().min(0.01));
+
 export const createInventoryReceiptSchema = z.object({
   receipt_type: z.enum(['OPENING_BALANCE', 'DELIVERY_NOTE']),
   receipt_date: z.string().min(1),
@@ -215,7 +217,7 @@ export const createInventoryReceiptSchema = z.object({
     z.object({
       product_code: z.string().trim().min(1),
       lot_no: z.string().trim().min(1),
-      received_qty: z.coerce.number().positive(),
+      received_qty: receivedQtyInput,
       total_price: z.coerce.number().min(0),
     })
   ).min(1),
@@ -246,7 +248,7 @@ export const updateInventoryReceiptItemSchema = z.object({
   note: z.string().optional(),
   product_code: z.string().trim().min(1),
   lot_no: z.string().trim().min(1),
-  received_qty: z.coerce.number().positive(),
+  received_qty: receivedQtyInput,
   total_price: z.coerce.number().min(0),
 }).superRefine((data, ctx) => {
   if (data.receipt_type === 'DELIVERY_NOTE' && !data.delivery_note_no?.trim()) {
@@ -350,6 +352,9 @@ export const createSysSettingSchema = z.object({
   sys_value: nonEmptyString,
   sys_value_detail: nonEmptyString,
   note: z.string().optional()
+}).refine((data) => data.sys_name.trim() !== 'budget_year' || parseBudgetYear(data.sys_value.trim()) !== null, {
+  path: ['sys_value'],
+  message: 'ปีงบประมาณต้องเป็นปี พ.ศ. 2500-2700',
 });
 
 export const updateSysSettingSchema = createSysSettingSchema;
@@ -362,6 +367,8 @@ export const sysSettingQuerySchema = z.object({
 });
 
 
+const budgetYearParam = z.string().regex(/^\d{4}$/, 'ปีงบประมาณไม่ถูกต้อง').optional();
+
 export const purchasePlanQuerySchema = z.object({
   product_name: z.string().optional(),
   category: z.string().optional(),
@@ -369,7 +376,7 @@ export const purchasePlanQuerySchema = z.object({
   product_subtype: z.string().optional(),
   usage_plan_flag: z.enum(['ในแผน', 'นอกแผน']).optional(),
   purchase_department: z.string().optional(),
-  budget_year: z.string().optional(),
+  budget_year: budgetYearParam,
   requesting_dept: z.string().optional(),
   order_by: z.enum([
     'id',
@@ -391,31 +398,44 @@ export const purchasePlanQuerySchema = z.object({
 });
 
 // Purchase Approval schemas
-export const createPurchaseApprovalSchema = z.object({
+// Status and approver belong to the server: documents start as DRAFT and only PATCH approves.
+const serverOwnedField = z.never('กำหนดโดยระบบเท่านั้น').optional();
+const purchaseApprovalHeaderFields = {
   approve_code: z.string().optional(),
   doc_no: z.string().optional(),
   doc_date: z.string().optional(),
   seller_id: z.coerce.number().int().positive().optional(),
   is_inspection: z.boolean().optional(),
-  status: z.string().optional(),
   total_amount: z.number().optional(),
   total_items: z.number().optional(),
   prepared_by: z.string().optional(),
-  approved_by: z.string().optional(),
-  approved_at: z.string().optional(),
+  approved_by: serverOwnedField,
+  approved_at: serverOwnedField,
   notes: z.string().optional(),
   pending_note: z.string().optional(),
   created_by: z.string().optional(),
   updated_by: z.string().optional()
+};
+
+export const createPurchaseApprovalSchema = z.object({
+  ...purchaseApprovalHeaderFields,
+  status: serverOwnedField,
 });
+
+export const updatePurchaseApprovalSchema = z.object({
+  ...purchaseApprovalHeaderFields,
+  status: z.string().optional(),
+});
+
+const optionalLineText = z.string().trim().nullish();
 
 export const createPurchaseApprovalDetailSchema = z.object({
   purchase_plan_id: z.coerce.number().int().positive().optional(),
   product_code: z.string().trim().min(1).optional(),
-  product_name: z.string().trim().min(1).optional(),
-  requesting_dept_text: z.string().trim().min(1).optional(),
+  product_name: optionalLineText,
+  requesting_dept_text: optionalLineText,
   purchase_department_id: z.coerce.number().int().positive().optional(),
-  purchase_department_name: z.string().trim().min(1).optional(),
+  purchase_department_name: optionalLineText,
   usage_plan_flag: z.enum(['ในแผน', 'นอกแผน']).optional(),
   budget_year: z.coerce.number().int().positive().optional(),
   line_number: z.coerce.number().int().positive().optional(),
@@ -454,7 +474,7 @@ export const purchaseApprovalQuerySchema = z.object({
   product_subtype: z.string().optional(),
   department: z.string().optional(),
   purchase_department: z.string().optional(),
-  budget_year: z.string().optional(),
+  budget_year: budgetYearParam,
   status: z.string().optional(),
   order_by: z.enum([
     'id', 'approve_code', 'doc_no', 'doc_date', 'status', 'total_amount', 'total_items', 'item_count',
@@ -468,9 +488,9 @@ export const purchaseApprovalQuerySchema = z.object({
 
 // Usage Plan schemas
 export const create_usage_plan_schema = z.object({
-  product_code: z.string().nullable().optional(),
+  product_code: z.string().trim().transform((value) => value || null).nullable().optional(),
   requested_amount: nullableQtyInput.optional(),
-  requesting_dept_code: z.string().trim().max(4).nullable().optional(),
+  requesting_dept_code: z.string().trim().max(4).transform((value) => value || null).nullable().optional(),
   plan_flag: z.enum(['ในแผน', 'นอกแผน']).optional(),
   approved_quota: nullableQtyInput.optional(),
   budget_year: z.union([z.string(), z.number(), z.null(), z.undefined()])
@@ -485,11 +505,21 @@ export const create_usage_plan_schema = z.object({
 
 export const update_usage_plan_schema = create_usage_plan_schema.partial();
 
+export const bulk_create_usage_plan_schema = z.object({
+  requesting_dept_code: z.string().trim().min(1, 'กรุณาเลือกหน่วยงานที่ต้องการใช้').max(4, 'รหัสหน่วยงานยาวเกิน 4 ตัวอักษร'),
+  budget_year: z.coerce.number().int('ปีงบไม่ถูกต้อง').positive('ปีงบไม่ถูกต้อง'),
+  plan_flag: z.enum(['ในแผน', 'นอกแผน']).optional(),
+  items: z.array(z.object({
+    product_code: z.string().trim().min(1, 'พบรหัสสินค้าที่ไม่ถูกต้องในรายการ'),
+    requested_amount: nullableQtyInput.pipe(z.number()),
+  })).min(1, 'กรุณาเพิ่มสินค้าอย่างน้อย 1 รายการ'),
+});
+
 export const usage_plan_query_schema = z.object({
   product_code: z.string().optional(),
   requesting_dept_code: z.string().optional(),
   plan_flag: z.enum(['ในแผน', 'นอกแผน']).optional(),
-  budget_year: z.string().optional(),
+  budget_year: z.union([z.literal('all'), z.literal(''), z.coerce.number().int().positive()]).optional(),
   category: z.string().optional(),
   type: z.string().optional(),
   order_by: z.enum([

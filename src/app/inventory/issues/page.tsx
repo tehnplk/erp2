@@ -5,7 +5,8 @@ import { Eye, Plus, Trash2, X, XCircle } from 'lucide-react';
 import { InventoryBreadcrumbs } from '../_components/inventory-breadcrumbs';
 import { SortableHeader } from '../_components/sortable-header';
 import { formatBaht } from '@/lib/format-baht';
-import { currentBudgetYear } from '@/lib/budget-year';
+import { budgetYearOfDateString, currentBudgetYear } from '@/lib/budget-year';
+import { localDateString } from '@/lib/purchase-approval';
 
 type DepartmentOption = { id: number; name: string; department_code: string; is_active: boolean };
 type IssueListRow = { id: number; issue_no: string; issue_date: string; requesting_department_id: number; department_name: string; department_code: string; note: string | null; total_items: number; total_qty: number; total_value: number; created_at: string };
@@ -30,6 +31,19 @@ function formatNumber(value: number | string | null | undefined, fractionDigits 
   const parsed = Number(value ?? 0);
   const safeValue = Number.isFinite(parsed) ? parsed : 0;
   return safeValue.toLocaleString('th-TH', { minimumFractionDigits: fractionDigits, maximumFractionDigits: fractionDigits });
+}
+
+function formatQty(value: number | string | null | undefined) {
+  const parsed = Number(value ?? 0);
+  return (Number.isFinite(parsed) ? parsed : 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
+}
+
+function budgetYearOfIssueDate(issueDate: string) {
+  try {
+    return budgetYearOfDateString(issueDate);
+  } catch {
+    return currentBudgetYear();
+  }
 }
 
 function escapeHtml(value: string) {
@@ -57,8 +71,6 @@ function toggleSort(currentKey: string, currentOrder: SortOrder, nextKey: string
 }
 
 export default function InventoryIssuesPage() {
-  const getCurrentBudgetYearFallback = () => String(currentBudgetYear());
-
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
   const [issues, setIssues] = useState<IssueListRow[]>([]);
@@ -74,7 +86,7 @@ export default function InventoryIssuesPage() {
   const [createMessage, setCreateMessage] = useState('');
   const [formMode, setFormMode] = useState<'create' | 'edit'>('create');
   const [formIssueId, setFormIssueId] = useState<number | null>(null);
-  const [issueDate, setIssueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [issueDate, setIssueDate] = useState(() => localDateString(new Date()));
   const [requestingDepartmentId, setRequestingDepartmentId] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [issueNote, setIssueNote] = useState('');
@@ -94,7 +106,7 @@ export default function InventoryIssuesPage() {
   const [selectedItemSortOrder, setSelectedItemSortOrder] = useState<SortOrder>('asc');
   const [detailSortBy, setDetailSortBy] = useState<IssueDetailSortKey>('product_code');
   const [detailSortOrder, setDetailSortOrder] = useState<SortOrder>('asc');
-  const [budgetYear, setBudgetYear] = useState(() => getCurrentBudgetYearFallback());
+  const budgetYear = budgetYearOfIssueDate(issueDate);
   const searchOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const totalPages = useMemo(() => Math.max(1, Math.ceil(totalCount / pageSize)), [totalCount, pageSize]);
@@ -180,10 +192,9 @@ export default function InventoryIssuesPage() {
   useEffect(() => {
     const loadFormOptions = async () => {
       try {
-        const [departmentResponse, stockResponse, settingResponse] = await Promise.all([
+        const [departmentResponse, stockResponse] = await Promise.all([
           fetch('/api/departments?page_size=200'),
           fetch('/api/inventory/stock?page_size=1'),
-          fetch('/api/sys-setting/public', { cache: 'no-store' }),
         ]);
 
         const departmentPayload: ApiResponse<DepartmentOption[]> = await departmentResponse.json();
@@ -196,19 +207,12 @@ export default function InventoryIssuesPage() {
           throw new Error(stockPayload.error || 'โหลดหมวดสินค้าไม่สำเร็จ');
         }
 
-        const settingPayload: ApiResponse<{ by_name?: Record<string, { sys_value?: string }> }> = await settingResponse.json();
-        if (!settingResponse.ok || !settingPayload.success) {
-          throw new Error(settingPayload.error || 'โหลดปีงบประมาณไม่สำเร็จ');
-        }
-
         setDepartments(departmentPayload.data || []);
         setCategoryOptions(Array.isArray(stockPayload.data?.filters?.categories) ? stockPayload.data.filters.categories : []);
-        setBudgetYear(settingPayload.data?.by_name?.budget_year?.sys_value?.trim() || getCurrentBudgetYearFallback());
       } catch (error) {
         console.error(error);
         setDepartments([]);
         setCategoryOptions([]);
-        setBudgetYear(getCurrentBudgetYearFallback());
         setMessage(error instanceof Error ? error.message : 'เกิดข้อผิดพลาดในการโหลดหน่วยงาน');
       }
     };
@@ -272,6 +276,9 @@ export default function InventoryIssuesPage() {
       try {
         setSearchingLots(true);
         const params = new URLSearchParams({ search: q, page_size: '20', sort_order: 'asc' });
+        if (/^\d{4}-\d{2}-\d{2}$/.test(issueDate)) {
+          params.set('issue_date', issueDate);
+        }
         if (selectedDepartment) {
           params.set('requesting_department_id', String(selectedDepartment.id));
         }
@@ -293,7 +300,7 @@ export default function InventoryIssuesPage() {
       }
     }, 250);
     return () => window.clearTimeout(timeout);
-  }, [categoryFilter, searchText, selectedDepartment, usagePlanOnly]);
+  }, [categoryFilter, issueDate, searchText, selectedDepartment, usagePlanOnly]);
 
   useEffect(() => {
     if (lotOptions.length === 0) {
@@ -313,7 +320,7 @@ export default function InventoryIssuesPage() {
     setFormMode('create');
     setFormIssueId(null);
     setCreateMessage('');
-    setIssueDate(new Date().toISOString().slice(0, 10));
+    setIssueDate(localDateString(new Date()));
     setRequestingDepartmentId('');
     setCategoryFilter('');
     setIssueNote('');
@@ -330,7 +337,7 @@ export default function InventoryIssuesPage() {
   const resetCreateForm = () => {
     setFormMode('create');
     setFormIssueId(null);
-    setIssueDate(new Date().toISOString().slice(0, 10));
+    setIssueDate(localDateString(new Date()));
     setRequestingDepartmentId('');
     setCategoryFilter('');
     setIssueNote('');
@@ -358,9 +365,8 @@ export default function InventoryIssuesPage() {
         if (item.stock_lot_id !== stockLotId) return item;
         const raw = value.trim();
         if (raw === '') return { ...item, issued_qty: '' };
-        const nextValue = Math.max(0, Number(raw));
         const maxQty = effectiveAvailableQty(item);
-        return { ...item, issued_qty: String(Math.min(nextValue, maxQty)) };
+        return { ...item, issued_qty: Number(raw) > maxQty ? String(maxQty) : raw };
       })
     );
   };
@@ -440,8 +446,12 @@ export default function InventoryIssuesPage() {
       setCreateMessage('กรุณาเลือกรายการสินค้าอย่างน้อย 1 รายการ');
       return;
     }
-    if (selectedItems.some((item) => Number(item.issued_qty) <= 0)) {
+    if (selectedItems.some((item) => !(Number(item.issued_qty) > 0))) {
       setCreateMessage('จำนวนเบิกต้องมากกว่า 0');
+      return;
+    }
+    if (selectedItems.some((item) => !/^\d+(\.\d{1,2})?$/.test(String(item.issued_qty).trim()))) {
+      setCreateMessage('จำนวนเบิกมีทศนิยมได้ไม่เกิน 2 ตำแหน่ง');
       return;
     }
     if (selectedItems.some((item) => Number(item.issued_qty) > effectiveAvailableQty(item))) {
@@ -512,7 +522,7 @@ export default function InventoryIssuesPage() {
             <td class="cell">${escapeHtml(item.product_code)}</td>
             <td class="cell">${escapeHtml(item.product_name)}</td>
             <td class="cell">${escapeHtml(item.lot_no)}</td>
-            <td class="cell cell-right">${formatNumber(item.issued_qty, 0)}</td>
+            <td class="cell cell-right">${formatQty(item.issued_qty)}</td>
             <td class="cell cell-right">${formatNumber(lineTotal, 2)}</td>
           </tr>
         `;
@@ -598,7 +608,7 @@ export default function InventoryIssuesPage() {
       </section>
       <section class="summary">
         <div class="summary-box">
-          <div class="summary-row"><span>ผลรวมจำนวนเบิก</span><span>${formatNumber(totalQty, 0)} ชิ้น</span></div>
+          <div class="summary-row"><span>ผลรวมจำนวนเบิก</span><span>${formatQty(totalQty)} ชิ้น</span></div>
           <div class="summary-row"><span>ผลรวมมูลค่า</span><span>${formatNumber(totalValue, 2)} บาท</span></div>
         </div>
       </section>
@@ -1008,7 +1018,7 @@ export default function InventoryIssuesPage() {
                           <div>
                             <div className="font-medium text-gray-900">{lot.product_code} - {lot.product_name}</div>
                             <div className="mt-0.5 text-[10px] text-gray-500">
-                              LOT {lot.lot_no} · รับเข้า {formatDate(lot.last_received_at)} · คงเหลือ {formatNumber(lot.qty_on_hand, 0)} {lot.unit || ''}
+                              LOT {lot.lot_no} · รับเข้า {formatDate(lot.last_received_at)} · คงเหลือ {formatQty(lot.qty_on_hand)} {lot.unit || ''}
                             </div>
                           </div>
                           <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${isOutOfStock ? 'bg-rose-100 text-rose-700' : isSelected ? 'bg-blue-100 text-blue-700' : 'bg-emerald-100 text-emerald-700'}`}>
@@ -1066,15 +1076,15 @@ export default function InventoryIssuesPage() {
                           </td>
                           <td className="px-3 py-2 align-top text-gray-700">{item.lot_no}</td>
                           <td className="px-3 py-2 align-top text-gray-700">{formatDate(item.last_received_at)}</td>
-                          <td className={`px-3 py-2 align-top text-right ${isZeroStock ? 'font-semibold text-rose-700' : 'text-gray-700'}`}>{formatNumber(item.qty_on_hand, 0)}</td>
-                          <td className="px-3 py-2 align-top text-right text-gray-700">{formatNumber(item.current_budget_quota, 0)}</td>
-                          <td className="px-3 py-2 align-top text-right text-gray-700">{formatNumber(item.issued_qty_current_budget_year, 0)}</td>
+                          <td className={`px-3 py-2 align-top text-right ${isZeroStock ? 'font-semibold text-rose-700' : 'text-gray-700'}`}>{formatQty(item.qty_on_hand)}</td>
+                          <td className="px-3 py-2 align-top text-right text-gray-700">{formatQty(item.current_budget_quota)}</td>
+                          <td className="px-3 py-2 align-top text-right text-gray-700">{formatQty(item.issued_qty_current_budget_year)}</td>
                           <td className="px-3 py-2 align-top text-right">
                             <div className="flex items-center justify-end gap-2">
                               <input
                                 type="number"
                                 min="0"
-                                step="1"
+                                step="0.01"
                                 max={item.qty_on_hand}
                                 value={item.issued_qty}
                                 disabled={isZeroStock}
@@ -1104,7 +1114,7 @@ export default function InventoryIssuesPage() {
             </div>
 
             <div className="mt-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-              <p className="text-sm text-gray-700">รวม {formatNumber(selectedIssueTotalQty, 0)} | มูลค่าประมาณ {formatBaht(selectedIssueTotalValue)}</p>
+              <p className="text-sm text-gray-700">รวม {formatQty(selectedIssueTotalQty)} | มูลค่าประมาณ {formatBaht(selectedIssueTotalValue)}</p>
               <div className="flex gap-2">
                 <button type="button" onClick={resetCreateForm} className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
                   ล้างฟอร์ม
@@ -1179,7 +1189,7 @@ export default function InventoryIssuesPage() {
                   <div className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2">
                     <div className="text-[10px] uppercase tracking-wide text-gray-500">สรุป</div>
                     <div className="mt-1 text-sm font-medium text-gray-900">
-                      {formatNumber(selectedIssue.issue.total_items, 0)} รายการ {formatNumber(selectedIssue.issue.total_qty, 0)} ชิ้น
+                      {formatNumber(selectedIssue.issue.total_items, 0)} รายการ {formatQty(selectedIssue.issue.total_qty)} ชิ้น
                     </div>
                   </div>
                 </div>
@@ -1226,8 +1236,8 @@ export default function InventoryIssuesPage() {
                               <div className="mt-0.5 text-[10px] text-gray-500">{[item.category, item.product_type, item.product_subtype].filter(Boolean).join(' - ') || '-'}</div>
                             </td>
                             <td className="px-3 py-2 align-top text-gray-700">{item.lot_no}</td>
-                            <td className="px-3 py-2 align-top text-right text-gray-700">{formatNumber(item.issued_qty, 0)}</td>
-                            <td className="px-3 py-2 align-top text-right text-gray-700">{formatNumber(item.qty_on_hand, 0)}</td>
+                            <td className="px-3 py-2 align-top text-right text-gray-700">{formatQty(item.issued_qty)}</td>
+                            <td className="px-3 py-2 align-top text-right text-gray-700">{formatQty(item.qty_on_hand)}</td>
                             <td className="px-3 py-2 align-top text-right text-gray-700">{formatBaht(item.total_value)}</td>
                           </tr>
                         ))

@@ -1,7 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { claimUsagePlanSequence } from '../src/lib/usage-plan.ts';
+import { checkPlannableProducts, claimUsagePlanSequence } from '../src/lib/usage-plan.ts';
+
+const fakeProductTable = (products) => async (text, [codes]) => ({
+  rows: [...codes].sort().map((code) => ({
+    code,
+    active: products[code]?.is_active === true,
+    allowed: Boolean(text.includes('allow_out_of_plan') ? products[code]?.allow_out_of_plan : products[code]?.allow_in_plan),
+  })),
+});
+
+const products = {
+  'P-1': { is_active: true, allow_in_plan: true, allow_out_of_plan: false },
+  'P-2': { is_active: false, allow_in_plan: true, allow_out_of_plan: true },
+  'P-3': { is_active: true, allow_in_plan: true, allow_out_of_plan: true },
+};
+
+test('rejects product codes that do not exist or are inactive, naming them', async () => {
+  const query = fakeProductTable(products);
+  assert.equal(
+    await checkPlannableProducts(query, ['P-1', 'typed text', 'P-2'], 'ในแผน'),
+    'ไม่พบสินค้า P-2, typed text หรือสินค้าถูกปิดใช้งาน'
+  );
+});
+
+test('rejects active products not allowed under the plan flag and accepts the rest', async () => {
+  const query = fakeProductTable(products);
+  assert.equal(await checkPlannableProducts(query, ['P-1', 'P-3'], 'นอกแผน'), 'สินค้า P-1 เลือกเป็นนอกแผนไม่ได้');
+  assert.equal(await checkPlannableProducts(query, ['P-1', 'P-3'], 'ในแผน'), null);
+});
 
 const key = { budgetYear: 2569, requestingDeptCode: '0001', productCode: 'P-1' };
 

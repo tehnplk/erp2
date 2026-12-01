@@ -15,14 +15,19 @@ export const purchasePlanFlagSql = (column: string) =>
 export const usagePlanQuotaSql = (usagePlanAlias: string) =>
   `GREATEST(COALESCE(${usagePlanAlias}.approved_quota, ${usagePlanAlias}.requested_amount, 0), 0)`;
 
-// Same key as the purchase_plan view's purchased_summary join: purchase_plan_id is never populated.
+// Same key and status rule as the purchase_plan view's purchased_summary
+// (sql/20261201_purchase_plan_count_live_approvals.sql): purchase_plan_id is never populated.
 export const usagePlanHasPurchaseApprovalSql = (usagePlanAlias: string) => `EXISTS (
   SELECT 1
   FROM public.purchase_approval_detail pad
   INNER JOIN public.purchase_approval pa ON pa.id = pad.purchase_approval_id
   WHERE pad.product_code = ${usagePlanAlias}.product_code
-    AND pa.budget_year = ${usagePlanAlias}.budget_year
+    AND COALESCE(pad.budget_year, pa.budget_year) = ${usagePlanAlias}.budget_year
     AND ${purchasePlanFlagSql('pad.usage_plan_flag')} = ${purchasePlanFlagSql(`${usagePlanAlias}.plan_flag`)}
+    AND NOT EXISTS (
+      SELECT 1 FROM public.approval_doc_status ads
+      WHERE ads.code = pa.status AND ads.status IN ('REJECTED', 'CANCELLED')
+    )
 )`;
 
 export async function usagePlanHasPurchaseApproval(query: PurchasePlanQuery, usagePlanId: number) {

@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 
 import {
   InventoryIssueRuleError,
+  applyLotDeltas,
+  canIssueForDepartment,
+  diffIssueLines,
   insertIssueHeader,
+  knownInventoryError,
   reduceStockLot,
   restoreStockLot,
   validateIssueQuota,
 } from '../src/lib/inventory-issue.ts';
+
+const advisoryLock = [/pg_advisory_xact_lock/, () => ({ rows: [] })];
 
 function scriptedQuery(responders) {
   const calls = [];
@@ -22,6 +28,7 @@ function scriptedQuery(responders) {
 
 function quotaQuery({ approved, issued, department = [{ department_code: 'D01' }] }) {
   return scriptedQuery([
+    advisoryLock,
     [/FROM public\.department WHERE id/, () => ({ rows: department })],
     [/FROM public\.inventory_stock_lot isl/, () => ({
       rows: [
@@ -82,6 +89,32 @@ test('validateIssueQuota forwards excludeIssueId and budget year to the issued-q
   assert.equal(calls2.find((call) => /FROM public\.inventory_issue_item iit/.test(call.text)).params[3], null);
 });
 
+test('validateIssueQuota serializes per department, product and budget year before reading issued sums', async () => {
+  const { query, calls } = quotaQuery({ approved: { 'P-A': 10, 'P-B': 1 }, issued: {} });
+  await validateIssueQuota(query, {
+    requestingDepartmentId: 7,
+    issueDate: '2026-10-05',
+    items: [{ stock_lot_id: 21, issued_qty: 1 }, { stock_lot_id: 11, issued_qty: 1 }],
+  });
+  const lockCalls = calls.filter((call) => /pg_advisory_xact_lock/.test(call.text));
+  assert.deepEqual(lockCalls.map((call) => call.params), [
+    ['inventory-issue-quota:7:P-A:2570'],
+    ['inventory-issue-quota:7:P-B:2570'],
+  ]);
+  const lastLock = calls.lastIndexOf(lockCalls[1]);
+  const issuedRead = calls.findIndex((call) => /FROM public\.inventory_issue_item iit/.test(call.text));
+  assert.ok(lastLock < issuedRead, 'locks are taken before the issued sum is read');
+});
+
+test('validateIssueQuota compares decimal quantities without float drift', async () => {
+  const { query } = quotaQuery({ approved: { 'P-A': 0.3 }, issued: {} });
+  await validateIssueQuota(query, {
+    requestingDepartmentId: 7,
+    issueDate: '2026-10-05',
+    items: [{ stock_lot_id: 11, issued_qty: 0.1 }, { stock_lot_id: 12, issued_qty: 0.2 }],
+  });
+});
+
 test('validateIssueQuota rejects an unknown department as a rule violation', async () => {
   const { query } = quotaQuery({ approved: {}, issued: {}, department: [] });
   await assert.rejects(
@@ -100,6 +133,7 @@ test('validateIssueQuota rejects an unknown lot as a rule violation', async () =
 
 function fiscalYearQuotaQuery({ approvedByYear, issuedByYear }) {
   return scriptedQuery([
+    advisoryLock,
     [/FROM public\.department WHERE id/, () => ({ rows: [{ department_code: 'D01' }] })],
     [/FROM public\.inventory_stock_lot isl/, () => ({ rows: [{ stock_lot_id: 11, product_code: 'P-A' }] })],
     [/FROM public\.usage_plan up/, (params) => ({
@@ -170,11 +204,27 @@ function lotQuery(lotRows, updateRowCount = 1) {
 }
 
 test('reduceStockLot prices the line from the lot average and decrements the lot', async () => {
-  const { query, calls } = lotQuery([{ id: 5, qty_on_hand: 10, avg_unit_price: 12.3456 }]);
+  const { query, calls } = lotQuery([{ id: 5, qty_on_hand: 10, total_value: 123.46, avg_unit_price: 12.3456 }]);
   const result = await reduceStockLot(query, 5, 3);
   assert.deepEqual(result, { unitPrice: 12.3456, lineValue: 37.04 });
   assert.deepEqual(calls[1].params, [5, 3, 37.04]);
   assert.match(calls[1].text, /qty_on_hand = qty_on_hand - \$2/);
+});
+
+test('reduceStockLot takes the whole remaining value when the issue empties the lot', async () => {
+  const lot = { id: 5, qty_on_hand: 1000, total_value: 333.33, avg_unit_price: 0.3333 };
+
+  const { query: emptyingQuery, calls: emptyingCalls } = lotQuery([lot]);
+  assert.equal((await reduceStockLot(emptyingQuery, 5, 1000)).lineValue, 333.33);
+  assert.deepEqual(emptyingCalls[1].params, [5, 1000, 333.33]);
+
+  const { query: partialQuery } = lotQuery([lot]);
+  assert.equal((await reduceStockLot(partialQuery, 5, 999)).lineValue, 332.97);
+});
+
+test('reduceStockLot issues decimal quantities', async () => {
+  const { query } = lotQuery([{ id: 5, qty_on_hand: 2.5, total_value: 25, avg_unit_price: 10 }]);
+  assert.deepEqual(await reduceStockLot(query, 5, 1.25), { unitPrice: 10, lineValue: 12.5 });
 });
 
 test('reduceStockLot rejects issuing more than the lot holds', async () => {
@@ -192,7 +242,7 @@ test('reduceStockLot rejects a missing lot as a rule violation', async () => {
 });
 
 test('reduceStockLot reports a lost update as an unexpected error', async () => {
-  const { query } = lotQuery([{ id: 5, qty_on_hand: 10, avg_unit_price: 1 }], 0);
+  const { query } = lotQuery([{ id: 5, qty_on_hand: 10, total_value: 10, avg_unit_price: 1 }], 0);
   await assert.rejects(
     () => reduceStockLot(query, 5, 1),
     (error) => !(error instanceof InventoryIssueRuleError) && error.message === 'ไม่สามารถอัปเดตล็อต 5 ได้'
@@ -211,4 +261,88 @@ test('restoreStockLot rejects a missing lot without updating', async () => {
   const { query, calls } = lotQuery([]);
   await assert.rejects(() => restoreStockLot(query, 5, 4, 49.38), InventoryIssueRuleError);
   assert.equal(calls.length, 1);
+});
+
+test('diffIssueLines keeps unchanged lines and re-applies only changed, added and removed ones', () => {
+  const current = [
+    { id: 1, stock_lot_id: 11, issued_qty: 3, total_value: 30 },
+    { id: 2, stock_lot_id: 12, issued_qty: 2, total_value: 20 },
+    { id: 3, stock_lot_id: 13, issued_qty: 1.5, total_value: 15 },
+  ];
+  const { removed, added } = diffIssueLines(current, [
+    { stock_lot_id: 11, issued_qty: 3 },
+    { stock_lot_id: 12, issued_qty: 5 },
+    { stock_lot_id: 21, issued_qty: 1 },
+  ]);
+  assert.deepEqual(removed.map((line) => line.id), [2, 3]);
+  assert.deepEqual(added, [{ stock_lot_id: 12, issued_qty: 5 }, { stock_lot_id: 21, issued_qty: 1 }]);
+
+  const deleteOnly = diffIssueLines(current, [{ stock_lot_id: 11, issued_qty: 3 }, { stock_lot_id: 13, issued_qty: 1.5 }]);
+  assert.deepEqual(deleteOnly.removed.map((line) => line.id), [2]);
+  assert.deepEqual(deleteOnly.added, [], 'deleting a line adds nothing to quota-check');
+});
+
+function stockLotTable(lots) {
+  return scriptedQuery([
+    [/FROM public\.inventory_stock_lot\s+WHERE \(product_id, lot_no\)/, () => ({ rows: lots })],
+    [/UPDATE public\.inventory_stock_lot/, () => ({ rows: [], rowCount: 1 })],
+    [/INSERT INTO public\.inventory_stock_lot/, () => ({ rows: [], rowCount: 1 })],
+    [/DELETE FROM public\.inventory_stock_lot/, () => ({ rows: [], rowCount: 0 })],
+  ]);
+}
+
+test('applyLotDeltas lets an issued lot change while it keeps enough on hand', async () => {
+  const { query, calls } = stockLotTable([{ id: 9, product_id: 1, lot_no: 'L1', qty_on_hand: 5, total_value: 50 }]);
+  await applyLotDeltas(query, [
+    { product_id: 1, lot_no: 'L1', qty_delta: -10, value_delta: -100 },
+    { product_id: 1, lot_no: 'L1', qty_delta: 12, value_delta: 120 },
+  ]);
+  const updates = calls.filter((call) => /UPDATE public\.inventory_stock_lot/.test(call.text));
+  assert.deepEqual(updates.map((call) => call.params), [[9, 2, 20]]);
+  assert.match(calls[0].text, /ORDER BY id\s+FOR UPDATE/);
+});
+
+test('applyLotDeltas refuses to drop an issued lot below zero with a 409 rule error', async () => {
+  const { query, calls } = stockLotTable([{ id: 9, product_id: 1, lot_no: 'L1', qty_on_hand: 5, total_value: 50 }]);
+  await assert.rejects(
+    () => applyLotDeltas(query, [{ product_id: 1, lot_no: 'L1', qty_delta: -10, value_delta: -100 }]),
+    (error) => error instanceof InventoryIssueRuleError && error.status === 409 && /L1/.test(error.message)
+  );
+  assert.equal(calls.filter((call) => /UPDATE public\.inventory_stock_lot/.test(call.text)).length, 0);
+});
+
+test('applyLotDeltas refuses an edit that leaves value on an empty lot', async () => {
+  const { query } = stockLotTable([{ id: 9, product_id: 1, lot_no: 'L1', qty_on_hand: 10, total_value: 20 }]);
+  await assert.rejects(
+    () => applyLotDeltas(query, [{ product_id: 1, lot_no: 'L1', qty_delta: -10, value_delta: -10 }]),
+    (error) => error instanceof InventoryIssueRuleError && error.status === 409
+  );
+});
+
+test('applyLotDeltas creates a missing lot for a receipt and only deletes lots it empties', async () => {
+  const { query, calls } = stockLotTable([{ id: 9, product_id: 1, lot_no: 'L1', qty_on_hand: 4, total_value: 8 }]);
+  await applyLotDeltas(query, [
+    { product_id: 1, lot_no: 'L1', qty_delta: -4, value_delta: -8 },
+    { product_id: 2, lot_no: 'NEW', qty_delta: 3, value_delta: 30 },
+  ]);
+  const deleteCall = calls.find((call) => /DELETE FROM public\.inventory_stock_lot/.test(call.text));
+  assert.deepEqual(deleteCall.params, [9]);
+  assert.match(deleteCall.text, /NOT EXISTS \(SELECT 1 FROM public\.inventory_issue_item/);
+  assert.deepEqual(calls.find((call) => /INSERT INTO/.test(call.text)).params, [2, 'NEW', 3, 30]);
+});
+
+test('knownInventoryError maps rule errors and FK/unique violations to client errors', () => {
+  assert.deepEqual(knownInventoryError(new InventoryIssueRuleError('x', 409)), { status: 409, message: 'x' });
+  assert.equal(knownInventoryError(Object.assign(new Error('fk'), { code: '23503' })).status, 409);
+  assert.equal(knownInventoryError(Object.assign(new Error('dup'), { code: '23505' })).status, 409);
+  assert.equal(knownInventoryError(new Error('boom')), null);
+});
+
+test('canIssueForDepartment limits role User to their own department', () => {
+  assert.equal(canIssueForDepartment({ role: 'User', departmentId: 3 }, 3), true);
+  assert.equal(canIssueForDepartment({ role: 'User', departmentId: 3 }, 4), false);
+  assert.equal(canIssueForDepartment({ role: 'User', departmentId: null }, 4), false);
+  assert.equal(canIssueForDepartment(undefined, 4), false);
+  assert.equal(canIssueForDepartment({ role: 'Manager', departmentId: 3 }, 4), true);
+  assert.equal(canIssueForDepartment({ role: 'Admin' }, 4), true);
 });

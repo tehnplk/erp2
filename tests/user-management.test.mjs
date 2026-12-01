@@ -159,6 +159,31 @@ test('updateUserRecord hashes a provided replacement password', async () => {
   assert.equal(calls[0].params.includes('hashed:NewSecret123'), true);
 });
 
+test('updateUserRecord hashes the password exactly as typed, like create and login', async () => {
+  const calls = [];
+  await updateUserRecord(
+    '101',
+    {
+      provider_id: 'updated',
+      name: 'Updated',
+      password: ' Secret 123 ',
+      role: 'User',
+      department_id: null,
+      is_department_owner: false,
+      is_active: true,
+    },
+    {
+      query: async (text, params) => {
+        calls.push(params);
+        return { rows: [{ id: '101' }] };
+      },
+      hashPassword: async (password) => `hashed:${password}`,
+    }
+  );
+
+  assert.equal(calls[0].includes('hashed: Secret 123 '), true);
+});
+
 test('listUserRecords reads role names through the user_role join', async () => {
   const calls = [];
   const query = async (text) => {

@@ -31,12 +31,13 @@ test('usage plan quota falls back to the requested amount like the purchase_plan
   );
 });
 
-test('approval reference matches on product, approval budget year and normalised flag only', () => {
+test('approval reference matches on product, line plan year and normalised flag, ignoring dead approvals', () => {
   const sql = usagePlanHasPurchaseApprovalSql('up');
 
   assert.match(sql, /pad\.product_code = up\.product_code/);
-  assert.match(sql, /pa\.budget_year = up\.budget_year/);
+  assert.match(sql, /COALESCE\(pad\.budget_year, pa\.budget_year\) = up\.budget_year/);
   assert.ok(sql.includes(`${purchasePlanFlagSql('pad.usage_plan_flag')} = ${purchasePlanFlagSql('up.plan_flag')}`));
+  assert.match(sql, /NOT EXISTS \([\s\S]*ads\.code = pa\.status AND ads\.status IN \('REJECTED', 'CANCELLED'\)/);
   assert.equal(sql.includes('purchase_plan_id'), false);
   assert.equal(sql.includes('purchase_department_id'), false);
 });

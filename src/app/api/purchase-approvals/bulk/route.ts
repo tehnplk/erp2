@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { auth } from '@/auth';
 import { pgPool } from '@/lib/pg';
 import { apiSuccess, apiError } from '@/lib/api-response';
-import { cacheDelByPattern } from '@/lib/redis';
+import { invalidateCaches } from '@/lib/redis';
 import { validateRequest } from '@/lib/validation/validate';
 import { createPurchaseApprovalWithDetailsSchema } from '@/lib/validation/schemas';
 import { get_approval_doc_status_items } from '@/lib/approval-doc-status';
@@ -11,7 +11,9 @@ import {
   PurchaseApprovalError,
   createApprovalDocument,
   localDateString,
+  pgConflictMessage,
   sessionActor,
+  toDateOnly,
 } from '@/lib/purchase-approval';
 
 export async function POST(request: NextRequest) {
@@ -26,13 +28,11 @@ export async function POST(request: NextRequest) {
 
     const { header, details } = validation.data;
     const now = new Date();
-    const docDate = header.doc_date || localDateString(now);
-    let budgetYear: number;
-    try {
-      budgetYear = budgetYearOfDateString(docDate);
-    } catch {
-      throw new Error('Invalid doc_date');
+    const docDate = header.doc_date ? toDateOnly(header.doc_date) : localDateString(now);
+    if (!docDate) {
+      return apiError('วันที่เอกสารไม่ถูกต้อง', 400);
     }
+    const budgetYear = budgetYearOfDateString(docDate);
 
     const [session, statuses] = await Promise.all([auth(), get_approval_doc_status_items()]);
 
@@ -57,10 +57,7 @@ export async function POST(request: NextRequest) {
       client.release();
     }
 
-    await cacheDelByPattern('erp:purchase:approvals:list:*');
-    await cacheDelByPattern('erp:purchase:approvals:filters*');
-    await cacheDelByPattern('erp:purchase:plans:list:*');
-    await cacheDelByPattern('erp:purchase:plans:filters*');
+    await invalidateCaches();
 
     return apiSuccess(
       {
@@ -78,6 +75,10 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof PurchaseApprovalError) {
       return apiError(error.message, error.status);
+    }
+    const conflict = pgConflictMessage(error);
+    if (conflict) {
+      return apiError(conflict, 409);
     }
     console.error('Error creating bulk purchase approvals:', error);
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

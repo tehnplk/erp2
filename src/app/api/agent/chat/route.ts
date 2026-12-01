@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import { NextResponse } from 'next/server';
 
+import { requireAdmin } from '@/lib/require-admin';
 import { getAccessibleSchema, inspectErpTable, queryErpDatabase } from '@/lib/erp-agent';
 import {
   answerErpQuestion,
@@ -17,11 +18,6 @@ const MAX_QUESTION_LENGTH = 1_000;
 const MAX_HISTORY_MESSAGES = 6;
 const RATE_LIMIT = 10;
 const RATE_LIMIT_SECONDS = 60 * 60;
-
-const getClientIp = (request: Request) => {
-  const forwardedFor = request.headers.get('x-forwarded-for');
-  return forwardedFor?.split(',')[0]?.trim() || request.headers.get('x-real-ip') || 'unknown';
-};
 
 const getAgentHistory = (value: unknown): AgentHistoryMessage[] => {
   if (!Array.isArray(value)) return [];
@@ -65,6 +61,10 @@ const getDeepSeekModel = (): AgentModel => {
 };
 
 export async function POST(request: Request) {
+  const admin = await requireAdmin();
+  if ('response' in admin) return admin.response;
+  const userId = admin.session.user.id ?? admin.session.user.providerId;
+
   try {
     const body = await request.json();
     const question = typeof body?.question === 'string' ? body.question.trim() : '';
@@ -75,8 +75,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Question is too long.' }, { status: 400 });
     }
 
-    const ip = getClientIp(request);
-    const rateLimit = await consumeRateLimit(`erp-agent:${ip}`, RATE_LIMIT, RATE_LIMIT_SECONDS);
+    const rateLimit = await consumeRateLimit(`erp-agent:user:${userId}`, RATE_LIMIT, RATE_LIMIT_SECONDS);
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Rate limit exceeded. Please try again later.' },

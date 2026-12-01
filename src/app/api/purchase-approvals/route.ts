@@ -2,7 +2,7 @@
 import { auth } from '@/auth';
 import { pgPool, pgQuery } from '@/lib/pg';
 import { apiSuccess, apiError } from '@/lib/api-response';
-import { cacheGet, cacheSet, cacheDelByPattern } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateCaches } from '@/lib/redis';
 import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { purchaseApprovalQuerySchema, createPurchaseApprovalSchema } from '@/lib/validation/schemas';
 import { get_approval_doc_status_code, get_approval_doc_status_items } from '@/lib/approval-doc-status';
@@ -11,7 +11,9 @@ import {
   PurchaseApprovalError,
   createApprovalDocument,
   localDateString,
+  pgConflictMessage,
   sessionActor,
+  toDateOnly,
 } from '@/lib/purchase-approval';
 
 export async function GET(request: NextRequest) {
@@ -240,11 +242,23 @@ export async function GET(request: NextRequest) {
           ),
           2
         )::float8 AS purchase_value
-      FROM public.purchase_approval pa
-      LEFT JOIN public.purchase_approval_detail pad ON pad.purchase_approval_id = pa.id
+      FROM public.purchase_approval_detail pad
+      INNER JOIN public.purchase_approval pa ON pa.id = pad.purchase_approval_id
       LEFT JOIN public.product p ON p.code = pad.product_code
-      ORDER BY pa.approve_code, pad.line_number
+      WHERE pad.purchase_approval_id = ANY($1::bigint[])
+      ORDER BY pad.purchase_approval_id, pad.line_number
     `;
+    const withSubItems = async (approvals: any[]) => {
+      const subItems = await pgQuery(subItemsQuery, [approvals.map((approval) => approval.id)]);
+      const subItemsByApproval = subItems.rows.reduce((acc, item) => {
+        (acc[item.purchase_approval_id] ??= []).push(item);
+        return acc;
+      }, {} as Record<string, any[]>);
+      return approvals.map((approval) => ({
+        ...approval,
+        sub_items: subItemsByApproval[approval.id] || []
+      }));
+    };
 
     const pageParam = searchParams.get('page');
     const pageSizeParam = searchParams.get('page_size');
@@ -256,25 +270,13 @@ export async function GET(request: NextRequest) {
         return apiSuccess(cachedAll.items, undefined, cachedAll.totalCount, 200);
       }
 
-      const [totalCount, items, subItems] = await Promise.all([
+      const [totalCount, items] = await Promise.all([
         pgQuery(`SELECT COUNT(DISTINCT pa.id)::int AS count FROM public.purchase_approval pa LEFT JOIN public.approval_doc_status ads ON ads.code = pa.status AND ads.is_active = true LEFT JOIN public.purchase_approval_detail pad ON pad.purchase_approval_id = pa.id LEFT JOIN public.product p ON p.code = pad.product_code LEFT JOIN public.department purchase_pd ON purchase_pd.id = pad.purchase_department_id ${whereSql}`, params),
         pgQuery(`${groupedSql} ORDER BY ${safeOrderField} ${safeSortOrder}`, params),
-        pgQuery(subItemsQuery, []),
       ]);
 
-      const subItemsByApproval = subItems.rows.reduce((acc, item) => {
-        if (!acc[item.approve_code]) {
-          acc[item.approve_code] = [];
-        }
-        acc[item.approve_code].push(item);
-        return acc;
-      }, {} as Record<string, any[]>);
-
       const result = {
-        items: items.rows.map((approval) => ({
-          ...approval,
-          sub_items: subItemsByApproval[approval.approve_code] || []
-        })),
+        items: await withSubItems(items.rows),
         totalCount: totalCount.rows[0]?.count || 0
       };
 
@@ -291,25 +293,13 @@ export async function GET(request: NextRequest) {
       return apiSuccess(cached.items, undefined, cached.totalCount, 200, { page: currentPage, page_size: currentPageSize });
     }
 
-    const [totalCount, items, subItems] = await Promise.all([
+    const [totalCount, items] = await Promise.all([
       pgQuery(`SELECT COUNT(DISTINCT pa.id)::int AS count FROM public.purchase_approval pa LEFT JOIN public.approval_doc_status ads ON ads.code = pa.status AND ads.is_active = true LEFT JOIN public.purchase_approval_detail pad ON pad.purchase_approval_id = pa.id LEFT JOIN public.product p ON p.code = pad.product_code LEFT JOIN public.department purchase_pd ON purchase_pd.id = pad.purchase_department_id ${whereSql}`, params),
       pgQuery(`${groupedSql} ORDER BY ${safeOrderField} ${safeSortOrder} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, currentPageSize, skip]),
-      pgQuery(subItemsQuery, []),
     ]);
 
-    const subItemsByApproval = subItems.rows.reduce((acc, item) => {
-      if (!acc[item.approve_code]) {
-        acc[item.approve_code] = [];
-      }
-      acc[item.approve_code].push(item);
-      return acc;
-    }, {} as Record<string, any[]>);
-
     const result = {
-      items: items.rows.map((approval) => ({
-        ...approval,
-        sub_items: subItemsByApproval[approval.approve_code] || []
-      })),
+      items: await withSubItems(items.rows),
       totalCount: totalCount.rows[0]?.count || 0,
       page: currentPage,
       page_size: currentPageSize
@@ -332,7 +322,10 @@ export async function POST(request: NextRequest) {
     }
 
     const now = new Date();
-    const docDate = validation.data.doc_date || localDateString(now);
+    const docDate = validation.data.doc_date ? toDateOnly(validation.data.doc_date) : localDateString(now);
+    if (!docDate) {
+      return apiError('วันที่เอกสารไม่ถูกต้อง', 400);
+    }
     const budgetYear = budgetYearOfDateString(docDate);
     const [session, statuses] = await Promise.all([auth(), get_approval_doc_status_items()]);
 
@@ -357,13 +350,16 @@ export async function POST(request: NextRequest) {
       client.release();
     }
 
-    await cacheDelByPattern('erp:purchase:approvals:list:*');
-    await cacheDelByPattern('erp:purchase:approvals:filters*');
+    await invalidateCaches();
 
     return apiSuccess(created.header, 'Purchase approval created successfully', undefined, 201);
   } catch (error) {
     if (error instanceof PurchaseApprovalError) {
       return apiError(error.message, error.status);
+    }
+    const conflict = pgConflictMessage(error);
+    if (conflict) {
+      return apiError(conflict, 409);
     }
     console.error('Error creating purchase approval:', error);
     return apiError('Failed to create purchase approval');

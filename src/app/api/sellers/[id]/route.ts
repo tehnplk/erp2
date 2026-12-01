@@ -1,9 +1,13 @@
 import { NextRequest } from 'next/server';
 import { pgQuery } from '@/lib/pg';
-import { apiSuccess, apiError, apiNotFound } from '@/lib/api-response';
-import { cacheDelByPattern } from '@/lib/redis';
+import { apiSuccess, apiError, apiNotFound, apiConflict } from '@/lib/api-response';
+import { invalidateCaches } from '@/lib/redis';
 import { validateRequest } from '@/lib/validation/validate';
 import { idParamSchema, updateSellerSchema } from '@/lib/validation/schemas';
+import { isUniqueViolation } from '@/lib/db-errors';
+import { isForeignKeyViolation, referenceConflict, referencedConflictMessage } from '@/lib/master-references';
+
+const sellerCodeReference = (code: string) => ({ label: 'สินค้า', table: 'product', column: 'seller_code', value: code });
 
 // GET /api/sellers/[id] - Get seller by ID
 export async function GET(
@@ -60,9 +64,20 @@ export async function PUT(
       return validation.error;
     }
 
-    const existingResult = await pgQuery('SELECT id FROM public.seller WHERE id = $1 LIMIT 1', [id]);
-    if (existingResult.rows.length === 0) {
+    const existingResult = await pgQuery('SELECT id, code FROM public.seller WHERE id = $1 LIMIT 1', [id]);
+    const existing = existingResult.rows[0];
+    if (!existing) {
       return apiNotFound('Seller');
+    }
+
+    const { code } = validation.data;
+    if (code !== undefined && code !== existing.code) {
+      const duplicate = await pgQuery('SELECT 1 FROM public.seller WHERE code = $1 AND id <> $2 LIMIT 1', [code, id]);
+      if (duplicate.rows.length > 0) {
+        return apiConflict('Seller with this code already exists');
+      }
+      const blocked = await referenceConflict('เปลี่ยนรหัสผู้ขาย', [sellerCodeReference(existing.code)]);
+      if (blocked) return blocked;
     }
 
     const columnMap: Record<string, string> = {
@@ -99,10 +114,13 @@ export async function PUT(
       values
     );
 
-    await cacheDelByPattern('erp:sellers:list:*');
+    await invalidateCaches();
 
     return apiSuccess(updatedResult.rows[0], 'Seller updated successfully');
   } catch (error) {
+    if (isUniqueViolation(error)) {
+      return apiConflict('Seller with this code already exists');
+    }
     console.error('Error updating seller:', error);
     return apiError('Failed to update seller');
   }
@@ -123,16 +141,26 @@ export async function DELETE(
     
     const { id } = idValidation.data;
 
-    const existingResult = await pgQuery('SELECT id FROM public.seller WHERE id = $1 LIMIT 1', [id]);
-    if (existingResult.rows.length === 0) {
+    const existingResult = await pgQuery('SELECT id, code FROM public.seller WHERE id = $1 LIMIT 1', [id]);
+    const existing = existingResult.rows[0];
+    if (!existing) {
       return apiNotFound('Seller');
     }
 
+    const blocked = await referenceConflict('ลบผู้ขาย', [
+      sellerCodeReference(existing.code),
+      { label: 'อนุมัติจัดซื้อ', table: 'purchase_approval', column: 'seller_id', value: id },
+    ]);
+    if (blocked) return blocked;
+
     await pgQuery('DELETE FROM public.seller WHERE id = $1', [id]);
-    await cacheDelByPattern('erp:sellers:list:*');
+    await invalidateCaches();
 
     return apiSuccess(null, 'Seller deleted successfully');
   } catch (error) {
+    if (isForeignKeyViolation(error)) {
+      return apiConflict(referencedConflictMessage('ลบผู้ขาย'));
+    }
     console.error('Error deleting seller:', error);
     return apiError('Failed to delete seller');
   }

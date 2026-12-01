@@ -6,6 +6,7 @@ import {
   budgetYearOfDateString,
   budgetYearSql,
   getConfiguredBudgetYear,
+  parseBudgetYear,
 } from '../src/lib/budget-year.ts';
 
 test('budget year rolls over on 1 October', () => {
@@ -38,4 +39,23 @@ test('configured budget year falls back to the calendar when unset or invalid', 
   assert.equal(await getConfiguredBudgetYear(async () => ({ rows: [] }), now), 2570);
   assert.equal(await getConfiguredBudgetYear(async () => ({ rows: [{ sys_value: null }] }), now), 2570);
   assert.equal(await getConfiguredBudgetYear(async () => ({ rows: [{ sys_value: 'abc' }] }), now), 2570);
+});
+
+test('configured budget year rejects a CE year or a fraction instead of using it', async () => {
+  const now = new Date(2026, 9, 1);
+  const configured = (sys_value) => getConfiguredBudgetYear(async () => ({ rows: [{ sys_value }] }), now);
+  assert.equal(await configured('2026'), 2570);
+  assert.equal(await configured('2569.5'), 2570);
+  assert.equal(await configured('0'), 2570);
+  assert.equal(await configured('2569'), 2569);
+});
+
+test('parseBudgetYear accepts only a whole BE year', () => {
+  assert.equal(parseBudgetYear('2569'), 2569);
+  assert.equal(parseBudgetYear(2570), 2570);
+  assert.equal(parseBudgetYear(''), null);
+  assert.equal(parseBudgetYear(null), null);
+  assert.equal(parseBudgetYear('2026'), null);
+  assert.equal(parseBudgetYear('2569.5'), null);
+  assert.equal(parseBudgetYear('3000'), null);
 });

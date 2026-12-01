@@ -5,6 +5,8 @@ import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { createSysSettingSchema, sysSettingQuerySchema } from '@/lib/validation/schemas';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { runListQuery } from '@/lib/list-query';
+import { invalidateCaches } from '@/lib/redis';
+import { requireAdmin } from '@/lib/require-admin';
 
 export async function GET(request: NextRequest) {
   try {
@@ -62,6 +64,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const admin = await requireAdmin();
+  if ('response' in admin) return admin.response;
+
   try {
     const body = await request.json();
     const validation = await validateRequest(createSysSettingSchema, body);
@@ -91,6 +96,7 @@ export async function POST(request: NextRequest) {
         [sysName, sysValue, sysValueDetail, note]
       );
       await client.query('COMMIT');
+      await invalidateCaches();
 
       return apiSuccess(result.rows[0], 'System setting created successfully', undefined, 201);
     } catch (error) {

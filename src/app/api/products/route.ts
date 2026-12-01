@@ -1,7 +1,9 @@
 import { NextRequest } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { apiSuccess, apiError, apiConflict } from '@/lib/api-response';
-import { cacheGet, cacheSet, cacheDelByPattern } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateCaches } from '@/lib/redis';
+import { isUniqueViolation } from '@/lib/db-errors';
+import { isForeignKeyViolation } from '@/lib/master-references';
 import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { productQuerySchema, createProductSchema } from '@/lib/validation/schemas';
 import { runListQuery } from '@/lib/list-query';
@@ -122,10 +124,16 @@ export async function POST(request: NextRequest) {
       ]
     );
 
-    await cacheDelByPattern('erp:products:list:*');
+    await invalidateCaches();
 
     return apiSuccess(result.rows[0], 'Product created successfully', undefined, 201);
   } catch (error) {
+    if (isUniqueViolation(error)) {
+      return apiConflict('Product with this code already exists');
+    }
+    if (isForeignKeyViolation(error)) {
+      return apiError('ข้อมูลอ้างอิงของสินค้าไม่ถูกต้อง', 409);
+    }
     console.error('Error creating product:', error);
     return apiError('Failed to create product');
   }

@@ -1,7 +1,16 @@
 ﻿import { NextRequest } from 'next/server';
-import { apiError, apiSuccess } from '@/lib/api-response';
-import { InventoryIssueRuleError, insertIssueHeader, reduceStockLot, validateIssueQuota } from '@/lib/inventory-issue';
+import { auth } from '@/auth';
+import { apiError, apiForbidden, apiSuccess } from '@/lib/api-response';
+import {
+  canIssueForDepartment,
+  insertIssueHeader,
+  knownInventoryError,
+  lockStockLots,
+  reduceStockLot,
+  validateIssueQuota,
+} from '@/lib/inventory-issue';
 import { pgPool, pgQuery } from '@/lib/pg';
+import { invalidateCaches } from '@/lib/redis';
 import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { createInventoryIssueSchema, inventoryIssueQuerySchema } from '@/lib/validation/schemas';
 
@@ -127,9 +136,14 @@ export async function POST(request: NextRequest) {
     if (!validation.success) return validation.error;
 
     const { issue_date, requesting_department_id, note, items } = validation.data;
+    const session = await auth();
+    if (!canIssueForDepartment(session?.user, requesting_department_id)) {
+      return apiForbidden('ไม่มีสิทธิ์เบิกจ่ายให้หน่วยงานอื่น');
+    }
 
     await client.query('BEGIN');
     inTransaction = true;
+    await lockStockLots(query, items.map((item) => Number(item.stock_lot_id)));
     await validateIssueQuota(query, {
       requestingDepartmentId: Number(requesting_department_id),
       issueDate: issue_date,
@@ -162,6 +176,8 @@ export async function POST(request: NextRequest) {
     }
 
     await client.query('COMMIT');
+    inTransaction = false;
+    await invalidateCaches();
 
     return apiSuccess(
       {
@@ -175,9 +191,10 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (inTransaction) await client.query('ROLLBACK');
     console.error('Error creating inventory issue:', error);
+    const known = knownInventoryError(error);
     return apiError(
-      error instanceof Error ? error.message : 'Failed to create inventory issue',
-      error instanceof InventoryIssueRuleError ? 400 : 500
+      known?.message ?? (error instanceof Error ? error.message : 'Failed to create inventory issue'),
+      known?.status ?? 500
     );
   } finally {
     client.release();
