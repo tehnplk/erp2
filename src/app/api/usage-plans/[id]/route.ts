@@ -94,12 +94,15 @@ export async function PUT(
       return forbidden;
     }
 
-    // The approval document is matched by plan_flag, so flipping it would orphan the approval.
-    if (
+    const planFlagChanged =
       'plan_flag' in validatedPayload &&
-      normalizePurchasePlanFlag(nextData.plan_flag) !== normalizePurchasePlanFlag(currentUsagePlan.plan_flag) &&
-      (await usagePlanHasPurchaseApproval(query, numericId))
-    ) {
+      normalizePurchasePlanFlag(nextData.plan_flag) !== normalizePurchasePlanFlag(currentUsagePlan.plan_flag);
+    if (planFlagChanged && access.actor.role !== 'Admin') {
+      await client.query('ROLLBACK');
+      return NextResponse.json({ error: 'เฉพาะ Admin เท่านั้นที่เปลี่ยนในแผน/นอกแผนได้' }, { status: 403 });
+    }
+    // The approval document is matched by plan_flag, so flipping it would orphan the approval.
+    if (planFlagChanged && (await usagePlanHasPurchaseApproval(query, numericId))) {
       await client.query('ROLLBACK');
       return NextResponse.json({ error: 'เปลี่ยนในแผน/นอกแผนไม่ได้ เพราะมีเอกสารอนุมัติแล้ว' }, { status: 400 });
     }

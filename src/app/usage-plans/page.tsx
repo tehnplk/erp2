@@ -182,6 +182,7 @@ function UsagePlansPageContent() {
   }, [departments, session_department_id]);
 
   const lock_department_to_session = !canActOnAnyDepartment(session?.user?.role);
+  const is_admin = session?.user?.role === 'Admin';
 
   const form_department_options = useMemo(() => {
     if (lock_department_to_session) {
@@ -691,7 +692,7 @@ function UsagePlansPageContent() {
   };
 
   const save_plan_flag = async (row: UsagePlanRow, plan_flag: PurchasePlanFlag) => {
-    if (!canEdit || normalizePurchasePlanFlag(row.plan_flag) === plan_flag) return;
+    if (!is_admin || normalizePurchasePlanFlag(row.plan_flag) === plan_flag) return;
 
     try {
       set_saving(true);
@@ -1134,7 +1135,7 @@ function UsagePlansPageContent() {
                       </td>
                       <td className="pl-2 py-2 text-xs text-gray-700 align-top">{row.requesting_dept || '-'}</td>
                       <td className="px-3 py-2 text-xs align-top">
-                        {canEdit && !row.has_purchase_approval ? (
+                        {is_admin && !row.has_purchase_approval ? (
                           <select
                             value={normalizePurchasePlanFlag(row.plan_flag)}
                             disabled={saving}
