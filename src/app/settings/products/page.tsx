@@ -939,7 +939,7 @@ function ProductsPageContent() {
                         <span>เปิดใช้งาน</span>
                       </label>
                       <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700">
-                        <div className="mb-2 font-medium">เลือกในหน้าแผนการใช้ได้เป็น</div>
+                        <div className="mb-2 font-medium">การเลือกในแผน</div>
                         <div className="flex flex-wrap gap-x-6 gap-y-2">
                           <label className="flex items-center gap-2">
                             <input
@@ -1411,7 +1411,7 @@ function ProductsPageContent() {
                 สถานะ
               </th>
               <th className="px-3 py-3 text-left text-[10px] font-medium text-gray-500 uppercase tracking-wider w-28">
-                ใน/นอกแผน
+                การเลือกในแผน
               </th>
               <th className="px-3 py-3 text-left text-[10px] font-medium text-gray-500 uppercase tracking-wider w-52">
                 หน่วยงานจัดซื้อ
