@@ -11,6 +11,7 @@ import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { useGridState, writeGridParams } from '@/hooks/use-grid-state';
 import { useSession } from 'next-auth/react';
 import { canActOnAnyDepartment } from '@/lib/access-control';
+import { useDefaultDepartment } from '@/hooks/use-default-department';
 import { thaiBahtText } from '@/lib/thai-baht-text';
 
 const GRID_DEFAULTS = { sortBy: 'created_at', sortOrder: 'desc' } as const;
@@ -145,6 +146,8 @@ function PurchaseApprovalsPageContent() {
   const [purchaseDepartmentFilter, setPurchaseDepartmentFilter] = useState(searchParams.get('purchase_department') || searchParams.get('department') || '');
   const [budgetYearFilter, setBudgetYearFilter] = useState(searchParams.get('budget_year') || '');
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || '');
+  const defaultDepartment = useDefaultDepartment();
+  const appliedDefaultDepartmentRef = useRef(false);
 
   const {
     sortBy,
@@ -267,6 +270,12 @@ function PurchaseApprovalsPageContent() {
     applySearchParams(searchParams);
     hasSyncedSearchParamsRef.current = true;
   }, [searchParams, effectiveBudgetYear]);
+
+  useEffect(() => {
+    if (!defaultDepartment || appliedDefaultDepartmentRef.current) return;
+    appliedDefaultDepartmentRef.current = true;
+    if (!searchParams.has('purchase_department') && !searchParams.has('department')) setPurchaseDepartmentFilter(defaultDepartment.name);
+  }, [defaultDepartment]);
 
   useEffect(() => {
     if (!hasSyncedSearchParamsRef.current) {

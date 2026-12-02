@@ -8,6 +8,7 @@ import { ArrowUpDown } from 'lucide-react';
 import { useSysSetting } from '@/hooks/use-sys-setting';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { canActOnAnyDepartment } from '@/lib/access-control';
+import { useDefaultDepartment } from '@/hooks/use-default-department';
 import { normalizePurchasePlanFlag, type PurchasePlanFlag } from '@/lib/purchase-plan';
 import { currentBudgetYear, parseBudgetYear } from '@/lib/budget-year';
 
@@ -146,6 +147,8 @@ function UsagePlansPageContent() {
   const bulk_product_suggestion_item_refs = useRef<Array<HTMLButtonElement | null>>([]);
   const has_synced_search_params_ref = useRef(false);
   const last_pushed_url_ref = useRef('');
+  const default_department = useDefaultDepartment();
+  const applied_default_department_ref = useRef(false);
   const editable_fields = useMemo<EditableField[]>(() => ['requested_amount', 'approved_quota'], []);
 
   const total_pages = Math.max(1, Math.ceil(total_count / page_size));
@@ -278,6 +281,12 @@ function UsagePlansPageContent() {
 
     has_synced_search_params_ref.current = true;
   }, [search_params]);
+
+  useEffect(() => {
+    if (!default_department || applied_default_department_ref.current) return;
+    applied_default_department_ref.current = true;
+    if (!search_params.has('requesting_dept_code')) set_requesting_dept_code_filter(default_department.department_code);
+  }, [default_department]);
 
   useEffect(() => {
     if (!has_synced_search_params_ref.current) {

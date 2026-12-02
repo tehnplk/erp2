@@ -6,6 +6,7 @@ import Swal from 'sweetalert2';
 import { ArrowUpDown } from 'lucide-react';
 import { useSysSetting } from '@/hooks/use-sys-setting';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
+import { useDefaultDepartment } from '@/hooks/use-default-department';
 import { useGridState, writeGridParams } from '@/hooks/use-grid-state';
 import { currentBudgetYear } from '@/lib/budget-year';
 
@@ -301,6 +302,8 @@ function PurchasePlansPageContent() {
   const dataRequestIdRef = useRef(0);
   const lastPushedUrlRef = useRef('');
   const prevFilterKeyRef = useRef('');
+  const defaultDepartment = useDefaultDepartment();
+  const appliedDefaultDepartmentRef = useRef(false);
   const [productNameFilter, setProductNameFilter] = useState(initialProductNameFilter);
   const [categoryFilter, setCategoryFilter] = useState(initialCategoryFilter);
   const [typeFilter, setTypeFilter] = useState(initialTypeFilter);
@@ -524,6 +527,12 @@ function PurchasePlansPageContent() {
     lastPushedUrlRef.current = searchParams.toString() ? `${pathname}?${searchParams.toString()}` : pathname;
     hasSyncedSearchParamsRef.current = true;
   }, [pathname, searchParams, effectiveBudgetYear]);
+
+  useEffect(() => {
+    if (!defaultDepartment || appliedDefaultDepartmentRef.current) return;
+    appliedDefaultDepartmentRef.current = true;
+    if (!searchParams.has('purchase_department')) setPurchaseDepartmentFilter(defaultDepartment.name);
+  }, [defaultDepartment]);
 
   useEffect(() => {
     if (!hasSyncedSearchParamsRef.current) {
