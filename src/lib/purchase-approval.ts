@@ -1,4 +1,5 @@
 import { normalizePurchasePlanFlag } from './purchase-plan.ts';
+import { canActOnAnyDepartment, type AccessUser } from './access-control.ts';
 
 export type PurchaseApprovalQuery = (
   text: string,
@@ -170,6 +171,7 @@ export type CreateApprovalDocumentInput = {
   budgetYear: number;
   statuses: ApprovalDocStatusRow[];
   actor: string | null;
+  user: AccessUser | null | undefined;
   now: Date;
 };
 
@@ -298,7 +300,7 @@ export async function assertApprovalWithinQuota(query: PurchaseApprovalQuery, ap
 }
 
 export async function createApprovalDocument(query: PurchaseApprovalQuery, input: CreateApprovalDocumentInput) {
-  const { header, details, docDate, budgetYear, statuses, actor, now } = input;
+  const { header, details, docDate, budgetYear, statuses, actor, user, now } = input;
 
   const statusFields = approvalStatusFields(statuses, APPROVAL_STATUS.DRAFT, {
     currentCode: null,
@@ -310,6 +312,16 @@ export async function createApprovalDocument(query: PurchaseApprovalQuery, input
   }
 
   const lineProducts = details.length > 0 ? await loadLineProducts(query, details) : null;
+
+  // Admin and Manager create for any department; anyone else only for products their department purchases.
+  if (!canActOnAnyDepartment(user?.role)) {
+    const ownDepartmentId = Number(user?.departmentId);
+    const ownsEveryLine = Boolean(ownDepartmentId) && Boolean(lineProducts)
+      && lineProducts!.products.every((product) => Number(product.purchase_department_id) === ownDepartmentId);
+    if (!ownsEveryLine) {
+      throw new PurchaseApprovalError('สร้างเอกสารอนุมัติจัดซื้อได้เฉพาะสินค้าที่หน่วยงานของท่านเป็นหน่วยงานจัดซื้อ', 403);
+    }
+  }
 
   await query('SELECT pg_advisory_xact_lock(hashtext($1))', [DOC_SEQ_LOCK_KEY]);
   if (details.length > 0) {

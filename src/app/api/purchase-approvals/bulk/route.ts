@@ -47,6 +47,7 @@ export async function POST(request: NextRequest) {
         budgetYear,
         statuses,
         actor: sessionActor(session?.user),
+        user: session?.user,
         now,
       });
       await client.query('COMMIT');

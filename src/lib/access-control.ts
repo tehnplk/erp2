@@ -35,7 +35,7 @@ const rolePermissions: Record<UserRole, PermissionAction[]> = {
 const departmentMatchPermissions: Partial<Record<PermissionModule, PermissionAction[]>> = {
   '/usage-plans': ['view', 'edit'],
   '/purchase-plans': ['view', 'create', 'edit'],
-  '/purchase-approvals': ['view', 'edit'],
+  '/purchase-approvals': ['view', 'create', 'edit'],
   '/inventory': ['view', 'create', 'edit'],
 };
 

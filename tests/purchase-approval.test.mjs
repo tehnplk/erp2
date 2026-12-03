@@ -81,6 +81,7 @@ const baseInput = (details, header = {}) => ({
   budgetYear: 2570,
   statuses,
   actor: 'สมชาย',
+  user: { role: 'Admin', departmentId: 1 },
   now,
 });
 
@@ -208,6 +209,24 @@ test('createApprovalDocument without lines skips product and quota checks but st
 
   assert.deepEqual(statementKinds(calls), ['lock', 'seq', 'header', 'totals']);
   assert.equal(created.approveCode, null);
+});
+
+test('createApprovalDocument lets a User create only for products their department purchases', async () => {
+  const own = scriptedQuery([plan('A1', 100, 0)]);
+  await createApprovalDocument(own.query, { ...baseInput([line('A1', 1, 1)]), user: { role: 'User', departmentId: 7 } });
+
+  for (const [details, user] of [
+    [[line('A1', 1, 1)], { role: 'User', departmentId: 8 }],
+    [[line('A1', 1, 1)], { role: 'User', departmentId: null }],
+    [[], { role: 'User', departmentId: 7 }],
+  ]) {
+    const { query, calls } = scriptedQuery([plan('A1', 100, 0)]);
+    await assert.rejects(
+      () => createApprovalDocument(query, { ...baseInput(details), user }),
+      (error) => error instanceof PurchaseApprovalError && error.status === 403
+    );
+    assert.ok(!statementKinds(calls).includes('header'));
+  }
 });
 
 test('createApprovalDocument always creates a DRAFT without an approver', async () => {
