@@ -99,7 +99,7 @@ export const remainingQuota = (
   quota: number | null | undefined,
   inventoryQty: number | null | undefined,
   purchasedQty: number | null | undefined
-) => Math.max(Number(quota ?? 0) - Number(inventoryQty ?? 0) - Number(purchasedQty ?? 0), 0);
+) => Math.max(Math.round((Number(quota ?? 0) - Number(inventoryQty ?? 0) - Number(purchasedQty ?? 0)) * 100) / 100, 0);
 
 export const exceedsQuota = (
   quota: number | null | undefined,
@@ -382,7 +382,8 @@ export async function createApprovalDocument(query: PurchaseApprovalQuery, input
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 1)
        RETURNING id, purchase_approval_id, product_code, product_name, requesting_dept_text,
                 purchase_department_id, purchase_department_name, usage_plan_flag, budget_year, line_number, status,
-                proposed_quantity, proposed_amount, approved_quantity, approved_amount, cal_unit_price, remarks, created_at, updated_at, version`,
+                proposed_quantity::float8 AS proposed_quantity, proposed_amount, approved_quantity::float8 AS approved_quantity,
+                approved_amount, cal_unit_price, remarks, created_at, updated_at, version`,
       [
         purchaseApprovalId,
         productMeta.code,

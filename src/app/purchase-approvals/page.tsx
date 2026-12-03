@@ -447,7 +447,7 @@ function PurchaseApprovalsPageContent() {
       return '0';
     }
 
-    return Math.trunc(parsed).toLocaleString('th-TH');
+    return parsed.toLocaleString('th-TH', { maximumFractionDigits: 2 });
   };
 
   const formatThaiBuddhistLongDate = (value?: string) => {

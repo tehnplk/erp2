@@ -703,7 +703,7 @@ function PurchasePlansPageContent() {
   const getRemainingQuota = (row: PurchasePlanRow) => {
     const purchaseQty = Number(row.purchase_qty ?? 0);
     const purchasedQty = Number(row.purchased_qty ?? 0);
-    return Math.max(purchaseQty - purchasedQty, 0);
+    return Math.max(Math.round((purchaseQty - purchasedQty) * 100) / 100, 0);
   };
 
   const selectedPlanItems = useMemo(() => {
@@ -739,11 +739,11 @@ function PurchasePlansPageContent() {
     const quantity = Number(approvalInputQty);
     const totalAmount = Number(approvalInputTotal);
 
-    if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isInteger(quantity)) {
+    if (!Number.isFinite(quantity) || quantity <= 0 || Math.abs(Math.round(quantity * 100) - quantity * 100) > 1e-6) {
       void Swal.fire({
         icon: 'warning',
         title: 'จำนวนซื้อไม่ถูกต้อง',
-        text: 'กรุณากรอกจำนวนซื้อเป็นจำนวนเต็มมากกว่า 0',
+        text: 'กรุณากรอกจำนวนซื้อมากกว่า 0 และมีทศนิยมไม่เกิน 2 ตำแหน่ง',
       });
       return;
     }
@@ -1718,9 +1718,9 @@ function PurchasePlansPageContent() {
                   <div className="flex items-center gap-2">
                     <input
                       type="number"
-                      min={1}
+                      min={0.01}
                       max={getRemainingQuota(approvalInputRow)}
-                      step={1}
+                      step="0.01"
                       value={approvalInputQty}
                       onFocus={(event) => {
                         requestAnimationFrame(() => {

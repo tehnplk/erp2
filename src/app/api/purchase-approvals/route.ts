@@ -198,9 +198,9 @@ export async function GET(request: NextRequest) {
         pad.budget_year AS plan_budget_year,
         pad.line_number,
         pad.status AS detail_status,
-        pad.proposed_quantity,
+        pad.proposed_quantity::float8 AS proposed_quantity,
         pad.proposed_amount,
-        pad.approved_quantity,
+        pad.approved_quantity::float8 AS approved_quantity,
         pad.approved_amount,
         pad.remarks,
         pad.created_at AS detail_created_at,
@@ -209,7 +209,7 @@ export async function GET(request: NextRequest) {
         p.category AS category,
         p.type AS product_type,
         p.subtype AS product_subtype,
-        COALESCE(pad.approved_quantity, pad.proposed_quantity, 0)::int AS requested_quantity,
+        COALESCE(pad.approved_quantity, pad.proposed_quantity, 0)::float8 AS requested_quantity,
         p.unit AS unit,
         COALESCE(
           pad.cal_unit_price,
@@ -226,7 +226,7 @@ export async function GET(request: NextRequest) {
         COALESCE(pad.proposed_amount, pad.approved_amount, 0)::float8 AS total_value,
         pa.budget_year AS plan_budget_year,
         pad.requesting_dept_text AS usage_plan_dept,
-        COALESCE(pad.approved_quantity, pad.proposed_quantity, 0)::int AS purchase_qty,
+        COALESCE(pad.approved_quantity, pad.proposed_quantity, 0)::float8 AS purchase_qty,
         ROUND(
           COALESCE(pad.approved_quantity, pad.proposed_quantity, 0) * COALESCE(
             pad.cal_unit_price,

@@ -111,6 +111,8 @@ test('exceedsQuota rejects only quantities above the remaining quota', () => {
   assert.equal(exceedsQuota(100, 30, 20, 51), true);
   assert.equal(exceedsQuota(100, 80, 40, 1), true);
   assert.equal(exceedsQuota(null, null, null, 1), true);
+  assert.equal(exceedsQuota(0.3, 0, 0.1, 0.2), false);
+  assert.equal(exceedsQuota(0.3, 0, 0.1, 0.21), true);
 });
 
 test('createApprovalDocument runs every statement on the given query in order and locks before numbering', async () => {
