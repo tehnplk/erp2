@@ -6,7 +6,8 @@ export type PurchasePlanQuery = (
 ) => Promise<{ rows: any[]; rowCount?: number | null }>;
 
 // These categories are planned and bought by money only: unit 'บาท' at cost_price 1, so every
-// quantity column holds baht (sql/20261203_amount_only_categories.sql).
+// quantity column holds baht (sql/20261203_amount_only_categories.sql). The database keeps the same
+// list in public.is_amount_only_category(), which also pins their purchase plan to the quota.
 export const AMOUNT_ONLY_CATEGORIES = ['ค่าใช้สอย', 'ค่าสาธารณูปโภค'];
 export const isAmountOnlyCategory = (category: string | null | undefined) =>
   AMOUNT_ONLY_CATEGORIES.includes((category ?? '').trim());
