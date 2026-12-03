@@ -779,7 +779,8 @@ function PurchaseApprovalsPageContent() {
                         children: [
                           new Paragraph({
                             alignment: AlignmentType.CENTER,
-                            spacing: { before: 160, after: 160 },
+                            // 160 twips plus two 16pt lines (2 x 16pt x 1.15 x 20 twips/pt)
+                            spacing: { before: 160 + 736, after: 160 },
                             children: [createDocxTextRun({ text: 'เห็นชอบ / อนุมัติ', size: 32 })],
                           }),
                         ],
@@ -1646,7 +1647,8 @@ function PurchaseApprovalsPageContent() {
               }
 
               .print-signature-gap {
-                margin-top: 40px !important;
+                /* 40px plus two 16pt lines at line-height 1.3 */
+                margin-top: calc(40px + 41.6pt) !important;
                 margin-bottom: 32px !important;
               }
 
@@ -1865,7 +1867,7 @@ function PurchaseApprovalsPageContent() {
                 </div>
               </div>
 
-              <div className="print-signature-gap my-16 flex justify-end">
+              <div className="print-signature-gap mt-28 mb-16 flex justify-end">
                 <div className="print-signature-block w-[42%] text-center">
                   <p className="print-approval-title leading-none">เห็นชอบ / อนุมัติ</p>
                 </div>
