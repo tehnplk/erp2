@@ -2,7 +2,8 @@
 
 import { saveAs } from 'file-saver';
 import { AlignmentType, BorderStyle, Document, ImageRun, Packer, PageOrientation, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from 'docx';
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Swal from 'sweetalert2';
 import { ArrowUpDown, ChevronDown, ChevronRight, Save, X, Trash2, Edit, FileText, CheckCircle, XCircle, Printer, FileDown, Clock, RotateCcw } from 'lucide-react';
@@ -15,6 +16,7 @@ import { useDefaultDepartment, useIsDepartmentLocked } from '@/hooks/use-default
 import { PAGE_SIZE_OPTIONS, pageSizeLabel } from '@/lib/page-size';
 import { thaiBahtText } from '@/lib/thai-baht-text';
 import { isAmountOnlyCategory } from '@/lib/purchase-plan';
+import { paginateMemo, type MemoPage } from '@/lib/memo-pagination';
 
 const GRID_DEFAULTS = { sortBy: 'created_at', sortOrder: 'desc' } as const;
 const DEFAULT_DOC_NO = 'พล. 0733.301/พิเศษ';
@@ -328,6 +330,49 @@ function PurchaseApprovalsPageContent() {
 
   const documentPreviewDepartmentLabel = getApprovalDepartmentLabel(documentPreview);
   const documentPreviewCategoryLabel = getApprovalCategoryLabel(documentPreview);
+  const memoMeasureRef = useRef<HTMLDivElement>(null);
+  const [memoPages, setMemoPages] = useState<MemoPage[] | null>(null);
+
+  // Lay the memo out on A4 sheets from the heights of a hidden full-length copy, once the
+  // Sarabun font has loaded (it changes line heights).
+  useLayoutEffect(() => {
+    if (!documentPreview) {
+      setMemoPages(null);
+      return;
+    }
+    let cancelled = false;
+    const measure = () => {
+      const sheet = memoMeasureRef.current;
+      const wrapper = sheet?.querySelector<HTMLElement>('.print-table-wrapper');
+      const table = wrapper?.querySelector('table');
+      const closing = sheet?.querySelector('[data-memo-closing]');
+      if (cancelled || !sheet || !wrapper || !table || !closing) return;
+
+      const sheetStyle = getComputedStyle(sheet);
+      const paddingTop = parseFloat(sheetStyle.paddingTop);
+      const paddingBottom = parseFloat(sheetStyle.paddingBottom);
+      const pxPerMm = sheet.getBoundingClientRect().width / 210;
+      const contentTop = sheet.getBoundingClientRect().top + paddingTop;
+      const wrapperBox = wrapper.getBoundingClientRect();
+      const wrapperMargin = parseFloat(getComputedStyle(wrapper).marginBottom);
+      const height = (element: Element | null) => element?.getBoundingClientRect().height ?? 0;
+
+      setMemoPages(paginateMemo({
+        // 2px slack for sub-pixel rounding between measuring and printing
+        page: 297 * pxPerMm - paddingTop - paddingBottom - 2,
+        head: wrapperBox.top - contentTop,
+        table: height(table.querySelector('thead')) + (wrapperBox.height - height(table)) + wrapperMargin,
+        row: Array.from(table.querySelectorAll('tr[data-memo-row]'), height),
+        total: height(table.querySelector('tfoot')),
+        closing: closing.getBoundingClientRect().bottom - (wrapperBox.bottom + wrapperMargin),
+      }));
+    };
+    measure();
+    void document.fonts.ready.then(measure);
+    return () => {
+      cancelled = true;
+    };
+  }, [documentPreview]);
 
   const fetchData = async () => {
     const requestId = ++dataRequestIdRef.current;
@@ -1204,6 +1249,136 @@ function PurchaseApprovalsPageContent() {
     }
   };
 
+  // The memo is built from three parts (heading, item table, closing) so it can be laid out on A4 sheets.
+  const memoItems = documentPreview?.sub_items || [];
+
+  const memoHead = documentPreview ? (
+    <>
+      <div className="print-header mb-3 flex items-center justify-between">
+        <div className="print-emblem flex h-20 w-20 flex-shrink-0 items-center justify-center">
+          <img src="/images/bird.jpg" alt="ตราครุฑ" className="h-20 w-20 object-contain" />
+        </div>
+        <div className="flex-1 text-center">
+          <h3 className="print-header-title font-bold">บันทึกข้อความ</h3>
+        </div>
+        <div className="print-emblem-spacer h-20 w-20 flex-shrink-0"></div>
+      </div>
+
+      <div className="print-compact mb-2 pb-1">
+        <span className="font-bold">ส่วนราชการ</span>{' '}
+        {documentPreviewDepartmentLabel} โรงพยาบาลวังทอง อำเภอวังทอง จังหวัดพิษณุโลก
+      </div>
+
+      <div className="print-compact mb-2 grid grid-cols-2 items-baseline gap-0">
+        <div className="min-w-0">
+          <span className="font-bold">ที่</span>{' '}
+          {normalizeThaiDigitsToArabic(documentPreview.doc_no || DEFAULT_DOC_NO)}
+        </div>
+        <div className="min-w-0 text-left">
+          <span className="font-bold">วันที่</span>{' '}
+          {formatThaiBuddhistLongDate(documentPreview.doc_date || documentPreview.created_at)}
+        </div>
+      </div>
+
+      <div className="print-compact mb-1"><span className="font-bold">เรื่อง</span> ขอความเห็นชอบจัดซื้อ/จัดจ้าง {documentPreviewCategoryLabel}</div>
+      <div className="print-compact mb-2"><span className="font-bold">เรียน</span> ผู้อำนวยการโรงพยาบาลวังทอง</div>
+
+      <p className="print-compact mb-2 text-justify indent-12">
+        ตามที่โรงพยาบาลวังทองได้รับการอนุมัติแผนจัดซื้อ/จัดจ้าง {documentPreviewCategoryLabel} ตามแผนจัดซื้อ{documentPreviewCategoryLabel} ปีงบประมาณ{' '}
+        {documentPreview.budget_year || '-'} นั้น ในการนี้ {documentPreviewDepartmentLabel} ขออนุมัติจัดซื้อ/จัดจ้าง {documentPreviewCategoryLabel}
+        เพื่อให้บริการหรือสนับสนุนการจัดบริการของโรงพยาบาล โดยเบิกจ่ายจาก เงินบำรุงโรงพยาบาล จำนวน{' '}
+        {documentPreview.item_count || 0} รายการ เป็นจำนวนเงินทั้งสิ้น {formatMoney(documentPreview.total_amount)} บาท ({thaiBahtText(documentPreview.total_amount)})
+        ดังรายการต่อไปนี้
+      </p>
+    </>
+  ) : null;
+
+  const renderMemoTable = (rows: number[], withTotal: boolean) => (
+    <div className="print-table-wrapper mb-2 border border-gray-500">
+      <table className="print-table w-full border-collapse">
+        <thead>
+          <tr>
+            <td className="border border-gray-500 px-2 py-2 text-center">ลำดับ</td>
+            <td className="border border-gray-500 px-2 py-2 text-center">ชื่อรายการ</td>
+            <td className="border border-gray-500 px-2 py-2 text-center">จำนวน<br />(หน่วย)</td>
+            <td className="border border-gray-500 px-2 py-2 text-center">ขนาดบรรจุ<br />(หน่วยนับ)</td>
+            <td className="border border-gray-500 px-2 py-2 text-center">ราคา/หน่วย<br />(บาท)</td>
+            <td className="border border-gray-500 px-2 py-2 text-center">จำนวนเงิน<br />(บาท)</td>
+            <td className="border border-gray-500 px-2 py-2 text-center">หมายเหตุ<br />เงื่อนไขแผน</td>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((index) => {
+            const item = memoItems[index];
+            return (
+              <tr key={item.id} data-memo-row>
+                <td className="border border-gray-500 px-2 py-2 text-center align-top">{index + 1}</td>
+                <td className="border border-gray-500 px-2 py-2 align-top">
+                  {(item.product_code ? `${item.product_code} : ` : '') + (item.product_name || '-')}
+                </td>
+                <td className="border border-gray-500 px-2 py-2 text-right align-top">
+                  {isAmountOnlyCategory(item.category) ? '-' : formatQuantity(item.requested_quantity)}
+                </td>
+                <td className="border border-gray-500 px-2 py-2 text-center align-top">{isAmountOnlyCategory(item.category) ? '-' : item.unit || '-'}</td>
+                <td className="border border-gray-500 px-2 py-2 text-right align-top">{isAmountOnlyCategory(item.category) ? '-' : formatMoney(item.price_per_unit)}</td>
+                <td className="border border-gray-500 px-2 py-2 text-right align-top">{formatMoney(item.total_value)}</td>
+                <td className="border border-gray-500 px-2 py-2 text-center align-top">{getPlanFlagLabel(item.usage_plan_flag)}</td>
+              </tr>
+            );
+          })}
+          {withTotal && memoItems.length === 0 ? (
+            <tr>
+              <td colSpan={7} className="border border-gray-500 px-3 py-4 text-center text-gray-500">ไม่พบรายการสินค้า</td>
+            </tr>
+          ) : null}
+        </tbody>
+        {withTotal ? (
+          <tfoot>
+            <tr>
+              <td className="border border-gray-500 px-2 py-2"></td>
+              <td className="border border-gray-500 px-2 py-2 text-center font-bold">รวม</td>
+              <td className="border border-gray-500 px-2 py-2"></td>
+              <td className="border border-gray-500 px-2 py-2"></td>
+              <td className="border border-gray-500 px-2 py-2"></td>
+              <td className="border border-gray-500 px-2 py-2 text-right font-bold">{formatMoney(documentPreview?.total_amount)}</td>
+              <td className="border border-gray-500 px-2 py-2"></td>
+            </tr>
+          </tfoot>
+        ) : null}
+      </table>
+    </div>
+  );
+
+  const memoClosing = (
+    <div data-memo-closing>
+      <div className="print-compact mb-2"><span className="font-bold">หมายเหตุ :</span></div>
+
+      <p className="print-compact mb-3 indent-12">
+        จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติ
+      </p>
+
+      <div className="flex justify-end">
+        <div className="print-signature-block w-[42%] pt-2 text-left">
+          <p className="print-signature-line">ลงชื่อ ..........................................................</p>
+        </div>
+      </div>
+
+      <div className="print-signature-gap flex justify-end">
+        <div className="print-signature-block w-[42%] text-center">
+          <p className="print-approval-title leading-none">เห็นชอบ / อนุมัติ</p>
+        </div>
+      </div>
+
+      <div className="flex justify-end">
+        <div className="print-signature-block w-[42%] text-left">
+          <p className="print-signature-line">ลงชื่อ ..........................................................</p>
+          <p className="print-signature-name text-center">(นายจักริน สมบูรณ์จันทร์)</p>
+          <p className="print-signature-title text-center">ผู้อำนวยการโรงพยาบาลวังทอง</p>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div className="p-6 bg-gray-50 min-h-screen">
       <div className="mb-3 flex items-center justify-between">
@@ -1516,8 +1691,9 @@ function PurchaseApprovalsPageContent() {
         )}
       </div>
 
-      {documentPreview ? (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 p-4 md:p-8 print:bg-white print:p-0">
+      {documentPreview && typeof document !== 'undefined' ? createPortal(
+        // A direct child of body, so printing can hide everything else with display: none.
+        <div className="memo-print-root fixed inset-0 z-50 overflow-y-auto bg-black/60 p-4 md:p-8">
           <style jsx global>{`
             @font-face {
               font-family: 'TH SarabunPSK';
@@ -1535,20 +1711,97 @@ function PurchaseApprovalsPageContent() {
               font-display: swap;
             }
 
+            /* One .print-page is one A4 sheet. Screen and print share every rule below, so the
+               sheets in the modal are exactly what prints and what the pagination measured. */
             .print-page {
+              box-sizing: border-box;
+              width: 210mm;
+              height: 297mm;
+              margin: 0 auto 16px;
+              padding: 24px;
+              overflow: hidden;
+              background: #fff;
+              color: #000;
+              box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25);
               font-family: 'TH SarabunPSK', sans-serif;
               font-size: 16pt;
               line-height: 1.3;
+            }
+
+            .print-page.memo-measure {
+              height: auto;
+              overflow: visible;
+            }
+
+            .memo-measure-layer {
+              position: absolute;
+              top: 0;
+              left: -10000px;
+              visibility: hidden;
+              pointer-events: none;
+            }
+
+            .print-page p,
+            .print-page div,
+            .print-page td,
+            .print-page span {
+              line-height: inherit;
+            }
+
+            .print-page .print-header {
+              margin-bottom: 10px;
             }
 
             .print-page .print-header-title {
               font-size: 24pt;
             }
 
+            .print-page .print-emblem,
+            .print-page .print-emblem-spacer {
+              width: 80px;
+              height: 80px;
+            }
+
+            .print-page .print-table-wrapper {
+              margin-bottom: 6px;
+              border-width: 1px;
+            }
+
             .print-page .print-table,
             .print-page .print-approval-title {
               font-size: 16pt;
               line-height: 1.3;
+            }
+
+            .print-page .print-table td {
+              padding: 6px;
+              vertical-align: top;
+            }
+
+            .print-page .print-compact {
+              margin-bottom: 4px;
+              padding-bottom: 0;
+            }
+
+            .print-page .print-signature-gap {
+              /* 40px plus two 16pt lines at line-height 1.3 */
+              margin-top: calc(40px + 41.6pt);
+              margin-bottom: 32px;
+            }
+
+            .print-page .print-approval-title {
+              font-weight: 400;
+              margin-top: 16px;
+            }
+
+            .print-page .print-signature-block {
+              width: 42%;
+            }
+
+            .print-page .print-signature-line,
+            .print-page .print-signature-name,
+            .print-page .print-signature-title {
+              margin-top: 8px;
             }
 
             @media print {
@@ -1559,120 +1812,40 @@ function PurchaseApprovalsPageContent() {
 
               html,
               body {
-                width: 210mm;
-                height: 297mm;
                 margin: 0 !important;
                 padding: 0 !important;
-                overflow: visible !important;
                 background: #fff !important;
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
               }
 
-              body * {
-                visibility: hidden;
-              }
-
-              .print-document-only,
-              .print-document-only * {
-                visibility: visible;
-              }
-
-              .print-document-only {
-                position: absolute;
-                left: 0;
-                top: 0;
-                width: 210mm !important;
-                max-width: 210mm !important;
-                margin: 0;
-                padding: 0;
-                box-shadow: none !important;
-              }
-
-              .print-hide {
+              body > :not(.memo-print-root),
+              .print-hide,
+              .memo-measure-layer {
                 display: none !important;
               }
 
-              .print-page {
-                width: 210mm !important;
-                min-height: auto !important;
-                padding: 24px !important;
-                margin: 0 !important;
-                box-shadow: none !important;
-                font-family: 'TH SarabunPSK', sans-serif !important;
-                font-size: 16pt !important;
-                line-height: 1.3 !important;
+              .memo-print-root {
+                position: static !important;
+                overflow: visible !important;
+                padding: 0 !important;
                 background: #fff !important;
               }
 
-              .print-page p,
-              .print-page div,
-              .print-page td,
-              .print-page span {
-                line-height: inherit !important;
+              .memo-print-root .print-document-only {
+                width: 210mm !important;
+                max-width: none !important;
+                margin: 0 !important;
               }
 
-              .print-header {
-                margin-bottom: 10px !important;
+              .print-page {
+                margin: 0 !important;
+                box-shadow: none !important;
+                break-after: page;
               }
 
-              .print-header-title {
-                font-size: 24pt !important;
-              }
-
-              .print-emblem,
-              .print-emblem-spacer {
-                width: 80px !important;
-                height: 80px !important;
-              }
-
-              .print-table-wrapper {
-                margin-bottom: 6px !important;
-                border-width: 1px !important;
-              }
-
-              .print-table {
-                font-size: 16pt !important;
-                line-height: 1.3 !important;
-              }
-
-              .print-table td {
-                padding: 6px !important;
-                vertical-align: top !important;
-              }
-
-              .print-compact {
-                margin-bottom: 4px !important;
-                padding-bottom: 0 !important;
-              }
-
-              .print-signature-gap {
-                /* 40px plus two 16pt lines at line-height 1.3 */
-                margin-top: calc(40px + 41.6pt) !important;
-                margin-bottom: 32px !important;
-              }
-
-              .print-approval-title {
-                font-size: 16pt !important;
-                font-weight: 400 !important;
-                margin-top: 16px !important;
-              }
-
-              .print-signature-block {
-                width: 42% !important;
-                font-size: inherit !important;
-              }
-
-              .print-signature-line {
-                margin-top: 8px !important;
-              }
-
-              .print-signature-name {
-                margin-top: 8px !important;
-              }
-
-              .print-signature-title {
-                margin-top: 8px !important;
+              .memo-sheets > .print-page:last-child {
+                break-after: auto;
               }
             }
           `}</style>
@@ -1768,121 +1941,25 @@ function PurchaseApprovalsPageContent() {
               </div>
             </div>
 
-            <div className="print-page mx-auto w-[210mm] min-h-[297mm] max-w-full bg-white p-6 text-black shadow-2xl print:min-h-0 print:shadow-none md:p-8">
-              <div className="print-header mb-3 flex items-center justify-between">
-                <div className="print-emblem flex h-20 w-20 flex-shrink-0 items-center justify-center">
-                  <img src="/images/bird.jpg" alt="ตราครุฑ" className="h-20 w-20 object-contain" />
+            <div className="memo-sheets">
+              {(memoPages ?? [{ head: true, rows: memoItems.map((_, index) => index), total: true, closing: true }]).map((memoPage, pageIndex) => (
+                <div key={pageIndex} className="print-page">
+                  {memoPage.head ? memoHead : null}
+                  {memoPage.rows.length > 0 || memoPage.total ? renderMemoTable(memoPage.rows, memoPage.total) : null}
+                  {memoPage.closing ? memoClosing : null}
                 </div>
-                <div className="flex-1 text-center">
-                  <h3 className="print-header-title font-bold">บันทึกข้อความ</h3>
-                </div>
-                <div className="print-emblem-spacer h-20 w-20 flex-shrink-0"></div>
-              </div>
-
-              <div className="print-compact mb-2 pb-1">
-                <span className="font-bold">ส่วนราชการ</span>{' '}
-                {documentPreviewDepartmentLabel} โรงพยาบาลวังทอง อำเภอวังทอง จังหวัดพิษณุโลก
-              </div>
-
-              <div className="print-compact mb-2 grid grid-cols-2 items-baseline gap-0">
-                <div className="min-w-0">
-                  <span className="font-bold">ที่</span>{' '}
-                  {normalizeThaiDigitsToArabic(documentPreview.doc_no || DEFAULT_DOC_NO)}
-                </div>
-                <div className="min-w-0 text-left">
-                  <span className="font-bold">วันที่</span>{' '}
-                  {formatThaiBuddhistLongDate(documentPreview.doc_date || documentPreview.created_at)}
-                </div>
-              </div>
-
-              <div className="print-compact mb-1"><span className="font-bold">เรื่อง</span> ขอความเห็นชอบจัดซื้อ/จัดจ้าง {documentPreviewCategoryLabel}</div>
-              <div className="print-compact mb-2"><span className="font-bold">เรียน</span> ผู้อำนวยการโรงพยาบาลวังทอง</div>
-
-              <p className="print-compact mb-2 text-justify indent-12">
-                ตามที่โรงพยาบาลวังทองได้รับการอนุมัติแผนจัดซื้อ/จัดจ้าง {documentPreviewCategoryLabel} ตามแผนจัดซื้อ{documentPreviewCategoryLabel} ปีงบประมาณ{' '}
-                {documentPreview.budget_year || '-'} นั้น ในการนี้ {documentPreviewDepartmentLabel} ขออนุมัติจัดซื้อ/จัดจ้าง {documentPreviewCategoryLabel}
-                เพื่อให้บริการหรือสนับสนุนการจัดบริการของโรงพยาบาล โดยเบิกจ่ายจาก เงินบำรุงโรงพยาบาล จำนวน{' '}
-                {documentPreview.item_count || 0} รายการ เป็นจำนวนเงินทั้งสิ้น {formatMoney(documentPreview.total_amount)} บาท ({thaiBahtText(documentPreview.total_amount)})
-                ดังรายการต่อไปนี้
-              </p>
-
-              <div className="print-table-wrapper mb-2 overflow-x-auto border border-gray-500">
-                <table className="print-table min-w-full border-collapse">
-                  <thead>
-                    <tr>
-                      <td className="border border-gray-500 px-2 py-2 text-center">ลำดับ</td>
-                      <td className="border border-gray-500 px-2 py-2 text-center">ชื่อรายการ</td>
-                      <td className="border border-gray-500 px-2 py-2 text-center">จำนวน<br />(หน่วย)</td>
-                      <td className="border border-gray-500 px-2 py-2 text-center">ขนาดบรรจุ<br />(หน่วยนับ)</td>
-                      <td className="border border-gray-500 px-2 py-2 text-center">ราคา/หน่วย<br />(บาท)</td>
-                      <td className="border border-gray-500 px-2 py-2 text-center">จำนวนเงิน<br />(บาท)</td>
-                      <td className="border border-gray-500 px-2 py-2 text-center">หมายเหตุ<br />เงื่อนไขแผน</td>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(documentPreview.sub_items || []).map((item, index) => (
-                      <tr key={item.id}>
-                        <td className="border border-gray-500 px-2 py-2 text-center align-top">{index + 1}</td>
-                        <td className="border border-gray-500 px-2 py-2 align-top">
-                          {(item.product_code ? `${item.product_code} : ` : '') + (item.product_name || '-')}
-                        </td>
-                        <td className="border border-gray-500 px-2 py-2 text-right align-top">
-                          {isAmountOnlyCategory(item.category) ? '-' : formatQuantity(item.requested_quantity)}
-                        </td>
-                        <td className="border border-gray-500 px-2 py-2 text-center align-top">{isAmountOnlyCategory(item.category) ? '-' : item.unit || '-'}</td>
-                        <td className="border border-gray-500 px-2 py-2 text-right align-top">{isAmountOnlyCategory(item.category) ? '-' : formatMoney(item.price_per_unit)}</td>
-                        <td className="border border-gray-500 px-2 py-2 text-right align-top">{formatMoney(item.total_value)}</td>
-                        <td className="border border-gray-500 px-2 py-2 text-center align-top">{getPlanFlagLabel(item.usage_plan_flag)}</td>
-                      </tr>
-                    ))}
-                    {(documentPreview.sub_items || []).length === 0 ? (
-                      <tr>
-                        <td colSpan={7} className="border border-gray-500 px-3 py-4 text-center text-gray-500">ไม่พบรายการสินค้า</td>
-                      </tr>
-                    ) : null}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td className="border border-gray-500 px-2 py-2"></td>
-                      <td className="border border-gray-500 px-2 py-2 text-center font-bold">รวม</td>
-                      <td className="border border-gray-500 px-2 py-2"></td>
-                      <td className="border border-gray-500 px-2 py-2"></td>
-                      <td className="border border-gray-500 px-2 py-2"></td>
-                      <td className="border border-gray-500 px-2 py-2 text-right font-bold">{formatMoney(documentPreview.total_amount)}</td>
-                      <td className="border border-gray-500 px-2 py-2"></td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-
-              <div className="print-compact mb-2"><span className="font-bold">หมายเหตุ :</span></div>
-
-              <p className="print-compact mb-3 indent-12">
-                จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติ
-              </p>
-
-              <div className="flex justify-end">
-                <div className="print-signature-block w-[42%] pt-2 text-left">
-                  <p className="print-signature-line">ลงชื่อ ..........................................................</p>
-                </div>
-              </div>
-
-              <div className="print-signature-gap mt-28 mb-16 flex justify-end">
-                <div className="print-signature-block w-[42%] text-center">
-                  <p className="print-approval-title leading-none">เห็นชอบ / อนุมัติ</p>
-                </div>
-              </div>
-
-              <div className="flex justify-end">
-                <div className="print-signature-block w-[42%] text-left">
-                  <p className="print-signature-line">ลงชื่อ ..........................................................</p>
-                  <p className="print-signature-name mt-3 text-center">(นายจักริน สมบูรณ์จันทร์)</p>
-                  <p className="print-signature-title mt-3 text-center">ผู้อำนวยการโรงพยาบาลวังทอง</p>
-                </div>
-              </div>
+              ))}
             </div>
           </div>
-        </div>
+          <div aria-hidden className="memo-measure-layer">
+            <div ref={memoMeasureRef} className="print-page memo-measure">
+              {memoHead}
+              {renderMemoTable(memoItems.map((_, index) => index), true)}
+              {memoClosing}
+            </div>
+          </div>
+        </div>,
+        document.body
       ) : null}
     </div>
   );
