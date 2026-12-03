@@ -150,6 +150,7 @@ function UsagePlansPageContent() {
   const bulk_product_input_ref = useRef<HTMLInputElement | null>(null);
   const bulk_product_suggestion_item_refs = useRef<Array<HTMLButtonElement | null>>([]);
   const has_synced_search_params_ref = useRef(false);
+  const url_just_applied_ref = useRef(false);
   const last_pushed_url_ref = useRef('');
   const default_department = useDefaultDepartment();
   const applied_default_department_ref = useRef(false);
@@ -284,6 +285,7 @@ function UsagePlansPageContent() {
     set_type_filter((prev) => (prev === next_type_filter ? prev : next_type_filter));
 
     has_synced_search_params_ref.current = true;
+    url_just_applied_ref.current = true;
   }, [search_params]);
 
   useEffect(() => {
@@ -294,6 +296,12 @@ function UsagePlansPageContent() {
 
   useEffect(() => {
     if (!has_synced_search_params_ref.current) {
+      return;
+    }
+    // This pass still sees the filters from before the URL was applied; writing them back would
+    // undo the new URL and the two effects would flip the URL forever.
+    if (url_just_applied_ref.current) {
+      url_just_applied_ref.current = false;
       return;
     }
 

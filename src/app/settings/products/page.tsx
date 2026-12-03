@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useState, useEffect, useMemo } from 'react';
+import { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Swal from 'sweetalert2';
 import { Check, X, ChevronUp, ChevronDown, FilePenLine, ArrowUpDown } from 'lucide-react';
@@ -76,6 +76,7 @@ function ProductsPageContent() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const urlJustAppliedRef = useRef(false);
   const initialCodeFilter = searchParams.get('code') || '';
   const initialNameFilter = searchParams.get('name') || '';
   const initialCategoryFilter = searchParams.get('category') || '';
@@ -183,9 +184,16 @@ function ProductsPageContent() {
     setTypeFilter((prev) => (prev === nextType ? prev : nextType));
     setSubtypeFilter((prev) => (prev === nextSubtype ? prev : nextSubtype));
     applySearchParams(searchParams);
+    urlJustAppliedRef.current = true;
   }, [searchParams]);
 
   useEffect(() => {
+    // This pass still sees the filters from before the URL was applied; writing them back would
+    // undo the new URL and the two effects would flip the URL forever.
+    if (urlJustAppliedRef.current) {
+      urlJustAppliedRef.current = false;
+      return;
+    }
     const params = new URLSearchParams();
 
     if (codeFilter) params.set('code', codeFilter);

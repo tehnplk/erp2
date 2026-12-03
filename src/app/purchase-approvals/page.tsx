@@ -134,6 +134,7 @@ function PurchaseApprovalsPageContent() {
   const [loading, setLoading] = useState(true);
   const [filtersLoading, setFiltersLoading] = useState(true);
   const hasSyncedSearchParamsRef = useRef(false);
+  const urlJustAppliedRef = useRef(false);
   const filtersLoadedRef = useRef(false);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const [editingRowId, setEditingRowId] = useState<number | null>(null);
@@ -272,6 +273,7 @@ function PurchaseApprovalsPageContent() {
     setStatusFilter((prev) => (prev === nextStatus ? prev : nextStatus));
     applySearchParams(searchParams);
     hasSyncedSearchParamsRef.current = true;
+    urlJustAppliedRef.current = true;
   }, [searchParams, effectiveBudgetYear]);
 
   useEffect(() => {
@@ -282,6 +284,12 @@ function PurchaseApprovalsPageContent() {
 
   useEffect(() => {
     if (!hasSyncedSearchParamsRef.current) {
+      return;
+    }
+    // This pass still sees the filters from before the URL was applied; writing them back would
+    // undo the new URL and the two effects would flip the URL forever.
+    if (urlJustAppliedRef.current) {
+      urlJustAppliedRef.current = false;
       return;
     }
 

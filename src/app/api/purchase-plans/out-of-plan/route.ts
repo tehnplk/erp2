@@ -1,6 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { pgPool, pgQuery } from '@/lib/pg';
-import { apiError, apiSuccess } from '@/lib/api-response';
+import { apiError, apiForbidden, apiSuccess } from '@/lib/api-response';
 import { USAGE_PLAN_LIMIT_MESSAGE, claimUsagePlanSequence } from '@/lib/usage-plan';
 import { invalidateCaches } from '@/lib/redis';
 import { pgConflictMessage } from '@/lib/purchase-approval';
@@ -80,6 +80,9 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const access = await requireUsagePlanActor();
   if ('response' in access) return access.response;
+  if (access.actor.role !== 'Admin') {
+    return apiForbidden('เฉพาะผู้ดูแลระบบเท่านั้นที่เพิ่มแผนจัดซื้อนอกแผนการใช้ได้');
+  }
 
   try {
     const body = await request.json();

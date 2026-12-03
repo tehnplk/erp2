@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Swal from 'sweetalert2';
 import { ArrowUpDown } from 'lucide-react';
 import { useSysSetting } from '@/hooks/use-sys-setting';
+import { useSession } from 'next-auth/react';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { useDefaultDepartment, useIsDepartmentLocked } from '@/hooks/use-default-department';
 import { PAGE_SIZE_OPTIONS, pageSizeLabel } from '@/lib/page-size';
@@ -277,7 +278,9 @@ function DepartmentCombobox({
 }
 
 function PurchasePlansPageContent() {
-  const { canCreate: canCreatePurchasePlan } = useAllowedActions('/purchase-plans');
+  const { data: session } = useSession();
+  // Out-of-plan purchase plans are Admin-only; the API enforces the same rule.
+  const canAddOutOfPlan = session?.user?.role === 'Admin';
   const { canCreate: canCreatePurchaseApproval } = useAllowedActions('/purchase-approvals');
   const router = useRouter();
   const pathname = usePathname();
@@ -306,6 +309,7 @@ function PurchasePlansPageContent() {
   const [filtersLoading, setFiltersLoading] = useState(true);
   const dataRequestIdRef = useRef(0);
   const lastPushedUrlRef = useRef('');
+  const urlJustAppliedRef = useRef(false);
   const prevFilterKeyRef = useRef('');
   const defaultDepartment = useDefaultDepartment();
   const departmentLocked = useIsDepartmentLocked();
@@ -532,6 +536,7 @@ function PurchasePlansPageContent() {
     applySearchParams(searchParams);
     lastPushedUrlRef.current = searchParams.toString() ? `${pathname}?${searchParams.toString()}` : pathname;
     hasSyncedSearchParamsRef.current = true;
+    urlJustAppliedRef.current = true;
   }, [pathname, searchParams, effectiveBudgetYear]);
 
   useEffect(() => {
@@ -542,6 +547,12 @@ function PurchasePlansPageContent() {
 
   useEffect(() => {
     if (!hasSyncedSearchParamsRef.current) {
+      return;
+    }
+    // This pass still sees the filters from before the URL was applied; writing them back would
+    // undo the new URL and the two effects would flip the URL forever.
+    if (urlJustAppliedRef.current) {
+      urlJustAppliedRef.current = false;
       return;
     }
 
@@ -1248,7 +1259,7 @@ function PurchasePlansPageContent() {
   };
 
   const openOutOfPlanModal = async () => {
-    if (!canCreatePurchasePlan) return;
+    if (!canAddOutOfPlan) return;
     setShowOutOfPlanModal(true);
     setOutOfPlanDeptCode('');
     setOutOfPlanCategory('');
@@ -1277,7 +1288,7 @@ function PurchasePlansPageContent() {
   };
 
   const handleCreateOutOfPlanPurchase = async () => {
-    if (!canCreatePurchasePlan) return;
+    if (!canAddOutOfPlan) return;
     if (!selectedOutOfPlanProductCode) {
       await Swal.fire({ icon: 'warning', title: 'ยังไม่ได้เลือกสินค้า', text: 'กรุณาเลือกสินค้า 1 รหัสก่อนบันทึก' });
       return;
@@ -1341,7 +1352,7 @@ function PurchasePlansPageContent() {
               <button
                 type="button"
                 onClick={() => void openOutOfPlanModal()}
-                disabled={!canCreatePurchasePlan}
+                disabled={!canAddOutOfPlan}
                 className="rounded-lg border border-emerald-600 bg-white px-4 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 เพิ่มแผนจัดซื้อนอกแผนการใช้
@@ -1695,7 +1706,7 @@ function PurchasePlansPageContent() {
                 <button
                   type="button"
                   onClick={() => void handleCreateOutOfPlanPurchase()}
-                  disabled={savingOutOfPlan || !canCreatePurchasePlan}
+                  disabled={savingOutOfPlan || !canAddOutOfPlan}
                   className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {savingOutOfPlan ? 'กำลังบันทึก...' : 'บันทึกนอกแผน'}
