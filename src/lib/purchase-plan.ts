@@ -5,7 +5,13 @@ export type PurchasePlanQuery = (
   params?: unknown[]
 ) => Promise<{ rows: any[]; rowCount?: number | null }>;
 
-export const normalizePurchasePlanFlag = (value: string | null | undefined): PurchasePlanFlag =>
+// These categories are planned and bought by money only: unit 'บาท' at cost_price 1, so every
+// quantity column holds baht (sql/20261203_amount_only_categories.sql).
+export const AMOUNT_ONLY_CATEGORIES = ['ค่าใช้สอย', 'ค่าสาธารณูปโภค'];
+export const isAmountOnlyCategory = (category: string | null | undefined) =>
+  AMOUNT_ONLY_CATEGORIES.includes((category ?? '').trim());
+
+export const normalizePurchasePlanFlag =(value: string | null | undefined): PurchasePlanFlag =>
   value === 'นอกแผน' ? 'นอกแผน' : 'ในแผน';
 
 export const purchasePlanFlagSql = (column: string) =>

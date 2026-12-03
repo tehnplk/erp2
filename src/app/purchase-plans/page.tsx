@@ -10,6 +10,10 @@ import { useDefaultDepartment, useIsDepartmentLocked } from '@/hooks/use-default
 import { PAGE_SIZE_OPTIONS, pageSizeLabel } from '@/lib/page-size';
 import { useGridState, writeGridParams } from '@/hooks/use-grid-state';
 import { currentBudgetYear } from '@/lib/budget-year';
+import { isAmountOnlyCategory } from '@/lib/purchase-plan';
+
+const formatQty = (value: number | null | undefined) =>
+  Number(value ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 const GRID_DEFAULTS = { sortBy: 'id', sortOrder: 'desc', pageSizes: PAGE_SIZE_OPTIONS } as const;
 
@@ -959,9 +963,10 @@ function PurchasePlansPageContent() {
     const summaryRowsHtml = selectedItems
       .map((item, index) => {
         const draft = approvalDraftByPlanId[item.id];
-        const quantityText = draft.quantity.toLocaleString('en-US');
+        const amountOnly = isAmountOnlyCategory(item.category);
+        const quantityText = amountOnly ? '-' : draft.quantity.toLocaleString('en-US');
         const amountText = draft.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        const unitText = item.unit ?? '-';
+        const unitText = amountOnly ? '-' : item.unit ?? '-';
         return `
           <tr>
             <td style="padding:6px;border:1px solid #e5e7eb;text-align:center;">${index + 1}</td>
@@ -1529,9 +1534,9 @@ function PurchasePlansPageContent() {
                         </span>
                       </td>
                       <td className="px-3 py-2 text-xs text-gray-700">{row.unit ?? '-'}</td>
-                      <td className="px-3 py-2 text-right text-xs text-gray-700">{row.approved_quota ?? 0}</td>
-                      <td className="px-3 py-2 text-right text-xs text-gray-700">{row.inventory_qty ?? 0}</td>
-                      <td className="px-3 py-2 text-right text-xs text-gray-700">{row.purchase_qty ?? 0}</td>
+                      <td className="px-3 py-2 text-right text-xs text-gray-700">{formatQty(row.approved_quota)}</td>
+                      <td className="px-3 py-2 text-right text-xs text-gray-700">{formatQty(row.inventory_qty)}</td>
+                      <td className="px-3 py-2 text-right text-xs text-gray-700">{formatQty(row.purchase_qty)}</td>
                       <td className="px-3 py-2 text-right text-xs">
                         <span
                           className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${getPurchasedQtyBadgeClass(
@@ -1539,11 +1544,11 @@ function PurchasePlansPageContent() {
                             Number(row.purchased_qty ?? 0),
                           )}`}
                         >
-                          {row.purchased_qty ?? 0}
+                          {formatQty(row.purchased_qty)}
                         </span>
                       </td>
                       <td className="px-3 py-2 text-right text-xs text-gray-700">
-                        {(row.unit_price ?? row.price_per_unit ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {isAmountOnlyCategory(row.category) ? '-' : (row.unit_price ?? row.price_per_unit ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                       <td className="px-3 py-2 text-right text-xs text-gray-700">{(row.purchase_value ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                     </tr>
@@ -1603,10 +1608,11 @@ function PurchasePlansPageContent() {
                 />
                 <input
                   type="number"
-                  min={1}
+                  min={0.01}
+                  step="0.01"
                   value={outOfPlanPurchaseQty}
                   onChange={(event) => setOutOfPlanPurchaseQty(event.target.value)}
-                  placeholder="จำนวน"
+                  placeholder={isAmountOnlyCategory(outOfPlanCategory) ? 'ยอดเงิน (บาท)' : 'จำนวน'}
                   className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
                 />
                 <select
@@ -1714,6 +1720,7 @@ function PurchasePlansPageContent() {
                   <p className="mb-1 text-sm font-semibold text-red-600">
                     เหลือโควต้าอีก {getRemainingQuota(approvalInputRow).toLocaleString('en-US')} {approvalInputRow.unit || '-'}
                   </p>
+                  {!isAmountOnlyCategory(approvalInputRow.category) && (<>
                   <label className="mb-1 block text-sm font-medium text-gray-700">จำนวนซื้อครั้งนี้</label>
                   <div className="flex items-center gap-2">
                     <input
@@ -1755,15 +1762,22 @@ function PurchasePlansPageContent() {
                     />
                     <span className="text-sm text-gray-600">{approvalInputRow.unit || '-'}</span>
                   </div>
+                  </>)}
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-700">ราคารวม (บาท)</label>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">
+                    {isAmountOnlyCategory(approvalInputRow.category) ? 'ยอดเงินครั้งนี้ (บาท)' : 'ราคารวม (บาท)'}
+                  </label>
                   <input
                     type="number"
                     min={0}
                     step="0.01"
                     value={approvalInputTotal}
-                    onChange={(event) => setApprovalInputTotal(event.target.value)}
+                    onChange={(event) => {
+                      setApprovalInputTotal(event.target.value);
+                      // Amount-only lines are counted in baht, so the amount is the quantity.
+                      if (isAmountOnlyCategory(approvalInputRow.category)) setApprovalInputQty(event.target.value);
+                    }}
                     className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
                   />
                 </div>

@@ -14,6 +14,7 @@ import { canActOnAnyDepartment } from '@/lib/access-control';
 import { useDefaultDepartment, useIsDepartmentLocked } from '@/hooks/use-default-department';
 import { PAGE_SIZE_OPTIONS, pageSizeLabel } from '@/lib/page-size';
 import { thaiBahtText } from '@/lib/thai-baht-text';
+import { isAmountOnlyCategory } from '@/lib/purchase-plan';
 
 const GRID_DEFAULTS = { sortBy: 'created_at', sortOrder: 'desc' } as const;
 const DEFAULT_DOC_NO = 'พล. 0733.301/พิเศษ';
@@ -542,9 +543,9 @@ function PurchaseApprovalsPageContent() {
               children: [
                 String(index + 1),
                 `${item.product_code ? `${item.product_code} : ` : ''}${item.product_name || '-'}`,
-                formatQuantity(item.requested_quantity),
-                item.unit || '-',
-                formatMoney(item.price_per_unit),
+                isAmountOnlyCategory(item.category) ? '-' : formatQuantity(item.requested_quantity),
+                isAmountOnlyCategory(item.category) ? '-' : item.unit || '-',
+                isAmountOnlyCategory(item.category) ? '-' : formatMoney(item.price_per_unit),
                 formatMoney(item.total_value),
                 getPlanFlagLabel(item.usage_plan_flag),
               ].map((text, cellIndex) =>
@@ -1478,9 +1479,9 @@ function PurchaseApprovalsPageContent() {
                                       </div>
                                     </td>
                                     {/* <td className="px-3 py-2 text-xs">{item.category || '-'}</td> */}
-                                    <td className="px-3 py-2 text-xs text-right">{item.requested_quantity?.toLocaleString() || '-'}</td>
-                                    <td className="px-3 py-2 text-xs">{item.unit || '-'}</td>
-                                    <td className="px-3 py-2 text-xs text-right">{item.price_per_unit ? Number(item.price_per_unit).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
+                                    <td className="px-3 py-2 text-xs text-right">{isAmountOnlyCategory(item.category) ? '-' : item.requested_quantity?.toLocaleString() || '-'}</td>
+                                    <td className="px-3 py-2 text-xs">{isAmountOnlyCategory(item.category) ? '-' : item.unit || '-'}</td>
+                                    <td className="px-3 py-2 text-xs text-right">{!isAmountOnlyCategory(item.category) && item.price_per_unit ?Number(item.price_per_unit).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
                                     <td className="px-3 py-2 text-xs text-right font-medium">{item.total_value ? Number(item.total_value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
                                     <td className="px-3 py-2 text-xs">
                                       <span
@@ -1816,10 +1817,10 @@ function PurchaseApprovalsPageContent() {
                           {(item.product_code ? `${item.product_code} : ` : '') + (item.product_name || '-')}
                         </td>
                         <td className="border border-gray-500 px-2 py-2 text-right align-top">
-                          {formatQuantity(item.requested_quantity)}
+                          {isAmountOnlyCategory(item.category) ? '-' : formatQuantity(item.requested_quantity)}
                         </td>
-                        <td className="border border-gray-500 px-2 py-2 text-center align-top">{item.unit || '-'}</td>
-                        <td className="border border-gray-500 px-2 py-2 text-right align-top">{formatMoney(item.price_per_unit)}</td>
+                        <td className="border border-gray-500 px-2 py-2 text-center align-top">{isAmountOnlyCategory(item.category) ? '-' : item.unit || '-'}</td>
+                        <td className="border border-gray-500 px-2 py-2 text-right align-top">{isAmountOnlyCategory(item.category) ? '-' : formatMoney(item.price_per_unit)}</td>
                         <td className="border border-gray-500 px-2 py-2 text-right align-top">{formatMoney(item.total_value)}</td>
                         <td className="border border-gray-500 px-2 py-2 text-center align-top">{getPlanFlagLabel(item.usage_plan_flag)}</td>
                       </tr>

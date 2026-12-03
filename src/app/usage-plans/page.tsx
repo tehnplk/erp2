@@ -9,7 +9,10 @@ import { useSysSetting } from '@/hooks/use-sys-setting';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { canActOnAnyDepartment } from '@/lib/access-control';
 import { useDefaultDepartment } from '@/hooks/use-default-department';
-import { normalizePurchasePlanFlag, type PurchasePlanFlag } from '@/lib/purchase-plan';
+import { isAmountOnlyCategory, normalizePurchasePlanFlag, type PurchasePlanFlag } from '@/lib/purchase-plan';
+
+const format_qty = (value: number | null | undefined) =>
+  Number(value ?? 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
 import { currentBudgetYear, parseBudgetYear } from '@/lib/budget-year';
 import { PAGE_SIZE_OPTIONS, isPageSizeOption as is_page_size_option, pageSizeLabel } from '@/lib/page-size';
 
@@ -584,7 +587,7 @@ function UsagePlansPageContent() {
         type: selected_product.type || null,
         subtype: selected_product.subtype || null,
         unit: selected_product.unit || null,
-        requested_amount: '1',
+        requested_amount: isAmountOnlyCategory(selected_product.category) ? '' : '1',
       },
     ]);
 
@@ -863,6 +866,7 @@ function UsagePlansPageContent() {
       const invalid_item = bulk_items.find((item) => {
         const requested_amount = Number(item.requested_amount);
         return !item.product_code.trim()
+          || !item.requested_amount.trim()
           || !Number.isFinite(requested_amount)
           || requested_amount < 0;
       });
@@ -1176,7 +1180,7 @@ function UsagePlansPageContent() {
                             className="w-24 rounded border border-gray-300 px-2 py-1 text-right text-xs"
                           />
                         ) : (
-                          <span className={`${canEdit ? 'cursor-pointer' : 'cursor-not-allowed'} text-xs`}>{row.requested_amount ?? 0}</span>
+                          <span className={`${canEdit ? 'cursor-pointer' : 'cursor-not-allowed'} text-xs`}>{format_qty(row.requested_amount)}</span>
                         )}
                       </td>
                       <td
@@ -1202,11 +1206,11 @@ function UsagePlansPageContent() {
                             className="w-24 rounded border border-gray-300 px-2 py-1 text-right text-xs"
                           />
                         ) : (
-                          <span className={`${canEdit ? 'cursor-pointer' : 'cursor-not-allowed'} text-xs`}>{row.approved_quota ?? 0}</span>
+                          <span className={`${canEdit ? 'cursor-pointer' : 'cursor-not-allowed'} text-xs`}>{format_qty(row.approved_quota)}</span>
                         )}
                       </td>
                       <td className="px-3 py-2 text-right text-xs text-gray-700 align-top">
-                        {Number(row.price_per_unit ?? 0).toLocaleString('th-TH', {
+                        {isAmountOnlyCategory(row.category) ? '-' : Number(row.price_per_unit ?? 0).toLocaleString('th-TH', {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
                         })}
@@ -1450,7 +1454,7 @@ function UsagePlansPageContent() {
                             <tr>
                               <th className="px-3 py-2 text-left text-xs font-semibold uppercase text-gray-500">รหัสสินค้า</th>
                               <th className="px-3 py-2 text-left text-xs font-semibold uppercase text-gray-500">ชื่อสินค้า</th>
-                              <th className="px-3 py-2 text-right text-xs font-semibold uppercase text-gray-500">จำนวนที่ขอ</th>
+                              <th className="px-3 py-2 text-right text-xs font-semibold uppercase text-gray-500">จำนวน / ยอดเงินที่ขอ</th>
                               <th className="px-3 py-2 text-left text-xs font-semibold uppercase text-gray-500">หน่วย</th>
                               <th className="px-3 py-2 text-center text-xs font-semibold uppercase text-gray-500">ลบ</th>
                             </tr>
@@ -1472,9 +1476,11 @@ function UsagePlansPageContent() {
                                     <input
                                       type="number"
                                       min={0}
+                                      step="0.01"
                                       value={item.requested_amount}
                                       onChange={(event) => update_bulk_item(item.temp_id, 'requested_amount', event.target.value)}
-                                      className="w-24 rounded border border-gray-300 px-2 py-1 text-right text-sm"
+                                      placeholder={isAmountOnlyCategory(item.category) ? 'ยอดเงิน' : undefined}
+                                      className="w-32 rounded border border-gray-300 px-2 py-1 text-right text-sm"
                                     />
                                   </td>
                                   <td className="whitespace-nowrap px-3 py-2 text-sm text-gray-700">{item.unit || '-'}</td>
@@ -1537,7 +1543,7 @@ function UsagePlansPageContent() {
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-sm font-medium text-gray-700">จำนวนที่ขอ</label>
+                      <label className="mb-1 block text-sm font-medium text-gray-700">{isAmountOnlyCategory(editing_usage_plan.category) ? 'ยอดเงินที่ขอ (บาท)' : 'จำนวนที่ขอ'}</label>
                       <input
                         type="number"
                         min={0}
@@ -1549,7 +1555,7 @@ function UsagePlansPageContent() {
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-sm font-medium text-gray-700">โควต้าที่ได้</label>
+                      <label className="mb-1 block text-sm font-medium text-gray-700">{isAmountOnlyCategory(editing_usage_plan.category) ? 'วงเงินที่ได้ (บาท)' : 'โควต้าที่ได้'}</label>
                       <input
                         type="number"
                         min={0}
