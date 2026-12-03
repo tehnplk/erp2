@@ -4,6 +4,7 @@ import { apiError, apiSuccess } from '@/lib/api-response';
 import { cacheGet, cacheSet } from '@/lib/redis';
 import { purchasePlanQuerySchema } from '@/lib/validation/schemas';
 import { validateQuery } from '@/lib/validation/validate';
+import { getDepartmentScope } from '@/lib/department-scope';
 
 const PURCHASE_PLAN_CACHE_VERSION = 'v10';
 
@@ -16,9 +17,15 @@ function buildWhereClause(filters: {
   purchase_department?: string;
   budget_year?: string;
   requesting_dept?: string;
+  purchase_department_id?: number;
 }) {
   const whereClauses: string[] = [];
   const params: unknown[] = [];
+
+  if (filters.purchase_department_id !== undefined) {
+    params.push(filters.purchase_department_id);
+    whereClauses.push(`pp.purchase_department_id = $${params.length}`);
+  }
 
   if (filters.product_name) {
     params.push(`%${filters.product_name}%`);
@@ -89,6 +96,9 @@ export async function GET(request: NextRequest) {
       page,
       page_size: pageSize,
     } = queryValidation.data;
+    // A User sees only the plans its own department purchases.
+    const scope = await getDepartmentScope();
+    const purchase_department_id = scope?.id;
 
     const { params, whereSql } = buildWhereClause({
       product_name,
@@ -96,9 +106,10 @@ export async function GET(request: NextRequest) {
       product_type,
       product_subtype,
       usage_plan_flag,
-      purchase_department,
+      purchase_department: scope ? undefined : purchase_department,
       budget_year,
       requesting_dept,
+      purchase_department_id,
     });
 
     const allowedOrderFields: Record<string, string> = {
@@ -131,6 +142,7 @@ export async function GET(request: NextRequest) {
       purchase_department,
       budget_year,
       requesting_dept,
+      purchase_department_id,
       order_by: order_by || 'id',
       sort_order: sort_order || 'desc',
     };

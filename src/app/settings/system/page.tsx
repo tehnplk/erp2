@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { useSession } from 'next-auth/react';
 import Swal from 'sweetalert2';
 import { Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { SortableHeader } from '../../inventory/_components/sortable-header';
@@ -42,6 +43,8 @@ function formatErrorMessage(error: unknown) {
 }
 
 export default function SettingPage() {
+  const { data: session } = useSession();
+  const isAdmin = session?.user?.role === 'Admin';
   const [settings, setSettings] = useState<SysSetting[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -238,14 +241,16 @@ export default function SettingPage() {
             <h1 className="text-2xl font-bold text-slate-900">ตั้งค่าระบบ</h1>
             <p className="mt-1 text-sm text-slate-500">จัดการค่าระบบที่ใช้งานร่วมกันทั้งระบบ</p>
           </div>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-blue-700"
-          >
-            <Plus className="mr-2 h-4 w-4" />
-            เพิ่มค่าระบบ
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-blue-700"
+            >
+              <Plus className="mr-2 h-4 w-4" />
+              เพิ่มค่าระบบ
+            </button>
+          )}
         </div>
 
         {feedback && (
@@ -400,6 +405,8 @@ export default function SettingPage() {
                       <td className="px-4 py-3 text-slate-700">{setting.note || '-'}</td>
                       <td className="px-4 py-3">
                         <div className="flex justify-center gap-2">
+                          {isAdmin ? (
+                          <>
                           <button
                             type="button"
                             onClick={() => openEditModal(setting)}
@@ -416,6 +423,10 @@ export default function SettingPage() {
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
+                          </>
+                          ) : (
+                            <span className="text-slate-400">-</span>
+                          )}
                         </div>
                       </td>
                     </tr>

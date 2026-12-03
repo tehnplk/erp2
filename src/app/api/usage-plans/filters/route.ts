@@ -1,13 +1,28 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { cacheGet, cacheSet } from '@/lib/redis';
+import { getDepartmentScope, keepCategories } from '@/lib/department-scope';
 
-export async function GET(request: NextRequest) {
+// A User's category filter lists only the categories its department has usage plans in.
+const scoped = async (filters: any) => {
+  const scope = await getDepartmentScope();
+  if (!scope) return filters;
+  const result = await pgQuery<{ category: string }>(
+    `SELECT DISTINCT p.category
+     FROM public.usage_plan up
+     JOIN public.product p ON p.code = up.product_code
+     WHERE up.requesting_dept_code = $1 AND p.category IS NOT NULL`,
+    [scope.code]
+  );
+  return keepCategories(filters, result.rows.map((row) => row.category));
+};
+
+export async function GET() {
   try {
     const usage_plan_filters_cache_key = 'erp:usage_plans:filters:v2';
     const cached_usage_plan_filters = await cacheGet<any>(usage_plan_filters_cache_key);
     if (cached_usage_plan_filters) {
-      return NextResponse.json(cached_usage_plan_filters);
+      return NextResponse.json(await scoped(cached_usage_plan_filters));
     }
 
     const [categoryRowsResult, departmentRowsResult, budgetYearRowsResult] = await Promise.all([
@@ -38,7 +53,7 @@ export async function GET(request: NextRequest) {
 
     await cacheSet(usage_plan_filters_cache_key, usage_plan_filters, 3600);
 
-    return NextResponse.json(usage_plan_filters);
+    return NextResponse.json(await scoped(usage_plan_filters));
   } catch (error) {
     console.error('Error fetching usage_plan filter options:', error);
     return NextResponse.json(

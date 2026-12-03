@@ -11,12 +11,13 @@ import { useAllowedActions } from '@/hooks/use-allowed-actions';
 import { useGridState, writeGridParams } from '@/hooks/use-grid-state';
 import { useSession } from 'next-auth/react';
 import { canActOnAnyDepartment } from '@/lib/access-control';
-import { useDefaultDepartment } from '@/hooks/use-default-department';
+import { useDefaultDepartment, useIsDepartmentLocked } from '@/hooks/use-default-department';
+import { PAGE_SIZE_OPTIONS, pageSizeLabel } from '@/lib/page-size';
 import { thaiBahtText } from '@/lib/thai-baht-text';
 
 const GRID_DEFAULTS = { sortBy: 'created_at', sortOrder: 'desc' } as const;
 const DEFAULT_DOC_NO = 'พล. 0733.301/พิเศษ';
-const DOCX_FONT_FAMILY = 'TH Sarabun';
+const DOCX_FONT_FAMILY = 'TH SarabunPSK';
 
 const THAI_TO_ARABIC_DIGITS: Record<string, string> = {
   '๐': '0',
@@ -147,6 +148,7 @@ function PurchaseApprovalsPageContent() {
   const [budgetYearFilter, setBudgetYearFilter] = useState(searchParams.get('budget_year') || '');
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || '');
   const defaultDepartment = useDefaultDepartment();
+  const departmentLocked = useIsDepartmentLocked();
   const appliedDefaultDepartmentRef = useRef(false);
 
   const {
@@ -274,7 +276,7 @@ function PurchaseApprovalsPageContent() {
   useEffect(() => {
     if (!defaultDepartment || appliedDefaultDepartmentRef.current) return;
     appliedDefaultDepartmentRef.current = true;
-    if (!searchParams.has('purchase_department') && !searchParams.has('department')) setPurchaseDepartmentFilter(defaultDepartment.name);
+    if (departmentLocked || (!searchParams.has('purchase_department') && !searchParams.has('department'))) setPurchaseDepartmentFilter(defaultDepartment.name);
   }, [defaultDepartment]);
 
   useEffect(() => {
@@ -522,14 +524,13 @@ function PurchaseApprovalsPageContent() {
             'ราคา/หน่วย (บาท)',
             'จำนวนเงิน (บาท)',
             'หมายเหตุ เงื่อนไขแผน',
-            'ลำดับแผน',
           ].map((text) =>
             new TableCell({
               borders: { top: thinBorder, bottom: thinBorder, left: thinBorder, right: thinBorder },
               children: [
                 new Paragraph({
                   alignment: AlignmentType.CENTER,
-                  children: [createDocxTextRun({ text, size: 30 })],
+                  children: [createDocxTextRun({ text, size: 32 })],
                 }),
               ],
             })
@@ -546,19 +547,18 @@ function PurchaseApprovalsPageContent() {
                 formatMoney(item.price_per_unit),
                 formatMoney(item.total_value),
                 getPlanFlagLabel(item.usage_plan_flag),
-                String(item.line_number || '-'),
               ].map((text, cellIndex) =>
                 new TableCell({
                   borders: { top: thinBorder, bottom: thinBorder, left: thinBorder, right: thinBorder },
                   children: [
                     new Paragraph({
                       alignment:
-                        cellIndex === 0 || cellIndex === 2 || cellIndex === 3 || cellIndex === 4 || cellIndex === 5 || cellIndex === 6 || cellIndex === 7
+                        cellIndex === 0 || cellIndex === 2 || cellIndex === 3 || cellIndex === 4 || cellIndex === 5 || cellIndex === 6
                           ? AlignmentType.CENTER
                           : AlignmentType.LEFT,
                       children: [createDocxTextRun({
                         text,
-                        size: 30,
+                        size: 32,
                       })],
                     }),
                   ],
@@ -575,14 +575,13 @@ function PurchaseApprovalsPageContent() {
             '',
             formatMoney(documentPreview.total_amount),
             '',
-            '',
           ].map((text, cellIndex) =>
             new TableCell({
               borders: { top: thinBorder, bottom: thinBorder, left: thinBorder, right: thinBorder },
               children: [
                 new Paragraph({
                   alignment: cellIndex === 1 ? AlignmentType.CENTER : cellIndex === 5 ? AlignmentType.RIGHT : AlignmentType.LEFT,
-                  children: [createDocxTextRun({ text, size: 30, bold: cellIndex === 1 || cellIndex === 5 })],
+                  children: [createDocxTextRun({ text, size: 32, bold: cellIndex === 1 || cellIndex === 5 })],
                 }),
               ],
             })
@@ -596,7 +595,7 @@ function PurchaseApprovalsPageContent() {
             document: {
               run: {
                 font: DOCX_FONT_FAMILY,
-                size: 30,
+                size: 32,
               },
             },
           },
@@ -639,7 +638,7 @@ function PurchaseApprovalsPageContent() {
                           new Paragraph({
                             alignment: AlignmentType.CENTER,
                             spacing: { before: 140, after: 80 },
-                            children: [createDocxTextRun({ text: 'บันทึกข้อความ', bold: true, size: 36 })],
+                            children: [createDocxTextRun({ text: 'บันทึกข้อความ', bold: true, size: 48 })],
                           }),
                         ],
                       }),
@@ -655,8 +654,8 @@ function PurchaseApprovalsPageContent() {
               new Paragraph({
                 spacing: { after: 80 },
                 children: [
-                  createDocxTextRun({ text: 'ส่วนราชการ ', bold: true, size: 30 }),
-                  createDocxTextRun({ text: `${documentDepartmentLabel} โรงพยาบาลวังทอง อำเภอวังทอง จังหวัดพิษณุโลก`, size: 30 }),
+                  createDocxTextRun({ text: 'ส่วนราชการ ', bold: true, size: 32 }),
+                  createDocxTextRun({ text: `${documentDepartmentLabel} โรงพยาบาลวังทอง อำเภอวังทอง จังหวัดพิษณุโลก`, size: 32 }),
                 ],
               }),
               new Table({
@@ -672,8 +671,8 @@ function PurchaseApprovalsPageContent() {
                           new Paragraph({
                             spacing: { before: 0, after: 100 },
                             children: [
-                              createDocxTextRun({ text: 'ที่ ', bold: true, size: 30 }),
-                              createDocxTextRun({ text: normalizeThaiDigitsToArabic(documentPreview.doc_no || DEFAULT_DOC_NO), size: 30 }),
+                              createDocxTextRun({ text: 'ที่ ', bold: true, size: 32 }),
+                              createDocxTextRun({ text: normalizeThaiDigitsToArabic(documentPreview.doc_no || DEFAULT_DOC_NO), size: 32 }),
                             ],
                           }),
                         ],
@@ -686,8 +685,8 @@ function PurchaseApprovalsPageContent() {
                             alignment: AlignmentType.LEFT,
                             spacing: { before: 0, after: 100 },
                             children: [
-                              createDocxTextRun({ text: 'วันที่ ', bold: true, size: 30 }),
-                              createDocxTextRun({ text: formatDate(documentPreview.doc_date || documentPreview.created_at), size: 30 }),
+                              createDocxTextRun({ text: 'วันที่ ', bold: true, size: 32 }),
+                              createDocxTextRun({ text: formatDate(documentPreview.doc_date || documentPreview.created_at), size: 32 }),
                             ],
                           }),
                         ],
@@ -699,15 +698,15 @@ function PurchaseApprovalsPageContent() {
               new Paragraph({
                 spacing: { after: 80 },
                 children: [
-                  createDocxTextRun({ text: 'เรื่อง ', bold: true, size: 30 }),
-                  createDocxTextRun({ text: `ขอความเห็นชอบจัดซื้อ/จัดจ้าง ${documentCategoryLabel}`, size: 30 }),
+                  createDocxTextRun({ text: 'เรื่อง ', bold: true, size: 32 }),
+                  createDocxTextRun({ text: `ขอความเห็นชอบจัดซื้อ/จัดจ้าง ${documentCategoryLabel}`, size: 32 }),
                 ],
               }),
               new Paragraph({
                 spacing: { after: 120 },
                 children: [
-                  createDocxTextRun({ text: 'เรียน ', bold: true, size: 30 }),
-                  createDocxTextRun({ text: 'ผู้อำนวยการโรงพยาบาลวังทอง', size: 30 }),
+                  createDocxTextRun({ text: 'เรียน ', bold: true, size: 32 }),
+                  createDocxTextRun({ text: 'ผู้อำนวยการโรงพยาบาลวังทอง', size: 32 }),
                 ],
               }),
               new Paragraph({
@@ -717,7 +716,7 @@ function PurchaseApprovalsPageContent() {
                 children: [
                   createDocxTextRun({
                     text: `ตามที่โรงพยาบาลวังทองได้รับการอนุมัติแผนจัดซื้อ/จัดจ้าง ${documentCategoryLabel} ตามแผนจัดซื้อ${documentCategoryLabel} ปีงบประมาณ ${documentPreview.budget_year || '-'} นั้น ในการนี้ ${documentDepartmentLabel} ขออนุมัติจัดซื้อ/จัดจ้าง ${documentCategoryLabel} เพื่อให้บริการหรือสนับสนุนการจัดบริการของโรงพยาบาล โดยเบิกจ่ายจาก เงินบำรุงโรงพยาบาล จำนวน ${documentPreview.item_count || 0} รายการ เป็นจำนวนเงินทั้งสิ้น ${formatMoney(documentPreview.total_amount)} บาท (${thaiBahtText(documentPreview.total_amount)}) ดังรายการต่อไปนี้`,
-                    size: 30,
+                    size: 32,
                   }),
                 ],
               }),
@@ -727,12 +726,12 @@ function PurchaseApprovalsPageContent() {
               }),
               new Paragraph({
                 spacing: { before: 120, after: 120 },
-                children: [createDocxTextRun({ text: 'หมายเหตุ :', bold: true, size: 30 })],
+                children: [createDocxTextRun({ text: 'หมายเหตุ :', bold: true, size: 32 })],
               }),
               new Paragraph({
                 indent: { firstLine: 720 },
                 spacing: { after: 320 },
-                children: [createDocxTextRun({ text: 'จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติ', size: 30 })],
+                children: [createDocxTextRun({ text: 'จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติ', size: 32 })],
               }),
               new Table({
                 width: { size: 100, type: WidthType.PERCENTAGE },
@@ -752,7 +751,7 @@ function PurchaseApprovalsPageContent() {
                           new Paragraph({
                             alignment: AlignmentType.LEFT,
                             spacing: { after: 520 },
-                            children: [createDocxTextRun({ text: 'ลงชื่อ ..........................................................', size: 30 })],
+                            children: [createDocxTextRun({ text: 'ลงชื่อ ..........................................................', size: 32 })],
                           }),
                         ],
                       }),
@@ -772,7 +771,7 @@ function PurchaseApprovalsPageContent() {
                           new Paragraph({
                             alignment: AlignmentType.CENTER,
                             spacing: { before: 160, after: 160 },
-                            children: [createDocxTextRun({ text: 'เห็นชอบ / อนุมัติ', size: 30 })],
+                            children: [createDocxTextRun({ text: 'เห็นชอบ / อนุมัติ', size: 32 })],
                           }),
                         ],
                       }),
@@ -791,16 +790,16 @@ function PurchaseApprovalsPageContent() {
                         children: [
                           new Paragraph({
                             alignment: AlignmentType.LEFT,
-                            children: [createDocxTextRun({ text: 'ลงชื่อ ..........................................................', size: 30 })],
+                            children: [createDocxTextRun({ text: 'ลงชื่อ ..........................................................', size: 32 })],
                           }),
                           new Paragraph({
                             alignment: AlignmentType.CENTER,
                             spacing: { before: 160, after: 160 },
-                            children: [createDocxTextRun({ text: '(นายจักริน สมบูรณ์จันทร์)', size: 30 })],
+                            children: [createDocxTextRun({ text: '(นายจักริน สมบูรณ์จันทร์)', size: 32 })],
                           }),
                           new Paragraph({
                             alignment: AlignmentType.CENTER,
-                            children: [createDocxTextRun({ text: 'ผู้อำนวยการโรงพยาบาลวังทอง', size: 30 })],
+                            children: [createDocxTextRun({ text: 'ผู้อำนวยการโรงพยาบาลวังทอง', size: 32 })],
                           }),
                         ],
                       }),
@@ -1207,9 +1206,9 @@ function PurchaseApprovalsPageContent() {
             <option value="">ปีงบประมาณ</option>
             {availableBudgetYears.map((year) => <option key={year} value={year}>{year}</option>)}
           </select>
-          <select value={purchaseDepartmentFilter} onChange={(e)=>setPurchaseDepartmentFilter(e.target.value)} className="flex-1 min-w-[140px] rounded-lg border border-gray-300 px-3 py-2 text-sm">
-            <option value="">หน่วยงานจัดซื้อ</option>
-            {departments.map((department) => <option key={department} value={department}>{department}</option>)}
+          <select value={purchaseDepartmentFilter} onChange={(e)=>setPurchaseDepartmentFilter(e.target.value)} disabled={departmentLocked} className="flex-1 min-w-[140px] rounded-lg border border-gray-300 px-3 py-2 text-sm disabled:bg-gray-100">
+            {departmentLocked ? null : <option value="">หน่วยงานจัดซื้อ</option>}
+            {(departmentLocked ? [defaultDepartment?.name ?? ''] : departments).map((department) => <option key={department} value={department}>{department}</option>)}
           </select>
           <select value={categoryFilter} onChange={(e)=>{ setCategoryFilter(e.target.value); setTypeFilter(''); }} className="flex-1 min-w-[120px] rounded-lg border border-gray-300 px-3 py-2 text-sm">
             <option value="">หมวด</option>
@@ -1242,8 +1241,8 @@ function PurchaseApprovalsPageContent() {
               onChange={handlePageSizeChange}
               className="rounded border border-gray-300 px-2 py-1 text-sm"
             >
-              {[10, 20, 50].map((size) => (
-                <option key={size} value={size}>{size}</option>
+              {PAGE_SIZE_OPTIONS.map((size) => (
+                <option key={size} value={size}>{pageSizeLabel(size)}</option>
               ))}
             </select>
             <button
@@ -1511,19 +1510,35 @@ function PurchaseApprovalsPageContent() {
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 p-4 md:p-8 print:bg-white print:p-0">
           <style jsx global>{`
             @font-face {
-              font-family: 'TH Sarabun';
-              src: url('/fonts/THSarabun.ttf') format('truetype');
+              font-family: 'TH SarabunPSK';
+              src: local('TH SarabunPSK'), url('/fonts/THSarabun.ttf') format('truetype');
               font-weight: 400;
               font-style: normal;
               font-display: swap;
             }
 
             @font-face {
-              font-family: 'TH Sarabun';
-              src: url('/fonts/THSarabun-Bold.ttf') format('truetype');
+              font-family: 'TH SarabunPSK';
+              src: local('TH SarabunPSK Bold'), url('/fonts/THSarabun-Bold.ttf') format('truetype');
               font-weight: 700;
               font-style: normal;
               font-display: swap;
+            }
+
+            .print-page {
+              font-family: 'TH SarabunPSK', sans-serif;
+              font-size: 16pt;
+              line-height: 1.3;
+            }
+
+            .print-page .print-header-title {
+              font-size: 24pt;
+            }
+
+            .print-page .print-table,
+            .print-page .print-approval-title {
+              font-size: 16pt;
+              line-height: 1.3;
             }
 
             @media print {
@@ -1574,9 +1589,9 @@ function PurchaseApprovalsPageContent() {
                 padding: 24px !important;
                 margin: 0 !important;
                 box-shadow: none !important;
-                font-family: 'TH Sarabun', sans-serif !important;
-                font-size: 15px !important;
-                line-height: 1.4rem !important;
+                font-family: 'TH SarabunPSK', sans-serif !important;
+                font-size: 16pt !important;
+                line-height: 1.3 !important;
                 background: #fff !important;
               }
 
@@ -1592,7 +1607,7 @@ function PurchaseApprovalsPageContent() {
               }
 
               .print-header-title {
-                font-size: 24px !important;
+                font-size: 24pt !important;
               }
 
               .print-emblem,
@@ -1607,8 +1622,8 @@ function PurchaseApprovalsPageContent() {
               }
 
               .print-table {
-                font-size: 14px !important;
-                line-height: 1.5rem !important;
+                font-size: 16pt !important;
+                line-height: 1.3 !important;
               }
 
               .print-table td {
@@ -1627,7 +1642,7 @@ function PurchaseApprovalsPageContent() {
               }
 
               .print-approval-title {
-                font-size: 15px !important;
+                font-size: 16pt !important;
                 font-weight: 400 !important;
                 margin-top: 16px !important;
               }
@@ -1742,13 +1757,13 @@ function PurchaseApprovalsPageContent() {
               </div>
             </div>
 
-            <div className="print-page mx-auto w-[210mm] min-h-[297mm] max-w-full bg-white p-6 text-[15px] leading-7 text-black shadow-2xl print:min-h-0 print:shadow-none md:p-8">
+            <div className="print-page mx-auto w-[210mm] min-h-[297mm] max-w-full bg-white p-6 text-black shadow-2xl print:min-h-0 print:shadow-none md:p-8">
               <div className="print-header mb-3 flex items-center justify-between">
                 <div className="print-emblem flex h-20 w-20 flex-shrink-0 items-center justify-center">
                   <img src="/images/bird.jpg" alt="ตราครุฑ" className="h-20 w-20 object-contain" />
                 </div>
                 <div className="flex-1 text-center">
-                  <h3 className="print-header-title text-[24px] font-bold">บันทึกข้อความ</h3>
+                  <h3 className="print-header-title font-bold">บันทึกข้อความ</h3>
                 </div>
                 <div className="print-emblem-spacer h-20 w-20 flex-shrink-0"></div>
               </div>
@@ -1781,7 +1796,7 @@ function PurchaseApprovalsPageContent() {
               </p>
 
               <div className="print-table-wrapper mb-2 overflow-x-auto border border-gray-500">
-                <table className="print-table min-w-full border-collapse text-[14px] leading-7">
+                <table className="print-table min-w-full border-collapse">
                   <thead>
                     <tr>
                       <td className="border border-gray-500 px-2 py-2 text-center">ลำดับ</td>
@@ -1791,7 +1806,6 @@ function PurchaseApprovalsPageContent() {
                       <td className="border border-gray-500 px-2 py-2 text-center">ราคา/หน่วย<br />(บาท)</td>
                       <td className="border border-gray-500 px-2 py-2 text-center">จำนวนเงิน<br />(บาท)</td>
                       <td className="border border-gray-500 px-2 py-2 text-center">หมายเหตุ<br />เงื่อนไขแผน</td>
-                      <td className="border border-gray-500 px-2 py-2 text-center">ลำดับแผน</td>
                     </tr>
                   </thead>
                   <tbody>
@@ -1808,12 +1822,11 @@ function PurchaseApprovalsPageContent() {
                         <td className="border border-gray-500 px-2 py-2 text-right align-top">{formatMoney(item.price_per_unit)}</td>
                         <td className="border border-gray-500 px-2 py-2 text-right align-top">{formatMoney(item.total_value)}</td>
                         <td className="border border-gray-500 px-2 py-2 text-center align-top">{getPlanFlagLabel(item.usage_plan_flag)}</td>
-                        <td className="border border-gray-500 px-2 py-2 text-center align-top">{item.line_number || '-'}</td>
                       </tr>
                     ))}
                     {(documentPreview.sub_items || []).length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="border border-gray-500 px-3 py-4 text-center text-gray-500">ไม่พบรายการสินค้า</td>
+                        <td colSpan={7} className="border border-gray-500 px-3 py-4 text-center text-gray-500">ไม่พบรายการสินค้า</td>
                       </tr>
                     ) : null}
                   </tbody>
@@ -1825,7 +1838,6 @@ function PurchaseApprovalsPageContent() {
                       <td className="border border-gray-500 px-2 py-2"></td>
                       <td className="border border-gray-500 px-2 py-2"></td>
                       <td className="border border-gray-500 px-2 py-2 text-right font-bold">{formatMoney(documentPreview.total_amount)}</td>
-                      <td className="border border-gray-500 px-2 py-2"></td>
                       <td className="border border-gray-500 px-2 py-2"></td>
                     </tr>
                   </tfoot>
@@ -1846,7 +1858,7 @@ function PurchaseApprovalsPageContent() {
 
               <div className="print-signature-gap my-16 flex justify-end">
                 <div className="print-signature-block w-[42%] text-center">
-                  <p className="print-approval-title text-[15px] leading-none">เห็นชอบ / อนุมัติ</p>
+                  <p className="print-approval-title leading-none">เห็นชอบ / อนุมัติ</p>
                 </div>
               </div>
 

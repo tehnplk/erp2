@@ -1,13 +1,25 @@
 import { NextResponse } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { cacheGet, cacheSet } from '@/lib/redis';
+import { getDepartmentScope, keepCategories } from '@/lib/department-scope';
+
+// A User's category filter lists only the categories its department purchases.
+const scoped = async (filters: any) => {
+  const scope = await getDepartmentScope();
+  if (!scope) return filters;
+  const result = await pgQuery<{ category: string }>(
+    'SELECT DISTINCT category FROM public.purchase_plan WHERE purchase_department_id = $1 AND category IS NOT NULL',
+    [scope.id]
+  );
+  return keepCategories(filters, result.rows.map((row) => row.category));
+};
 
 export async function GET() {
   try {
     const cacheKey = 'erp:purchase:plans:filters:v2';
     const cached = await cacheGet<unknown>(cacheKey);
     if (cached) {
-      return NextResponse.json(cached);
+      return NextResponse.json(await scoped(cached));
     }
 
     const [categoryRowsResult, departments, budgetYears, purchaseDepartments] = await Promise.all([
@@ -56,7 +68,7 @@ export async function GET() {
 
     await cacheSet(cacheKey, result, 3600);
 
-    return NextResponse.json(result);
+    return NextResponse.json(await scoped(result));
   } catch (error) {
     console.error('Error fetching purchase plan filter options:', error);
     return NextResponse.json({ error: 'Failed to fetch filter options' }, { status: 500 });

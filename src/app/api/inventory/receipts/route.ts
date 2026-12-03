@@ -5,6 +5,7 @@ import { applyLotDeltas, buildDocNo, InventoryIssueRuleError, knownInventoryErro
 import { invalidateCaches } from '@/lib/redis';
 import { validateQuery, validateRequest } from '@/lib/validation/validate';
 import { createInventoryReceiptSchema, inventoryReceiptQuerySchema } from '@/lib/validation/schemas';
+import { getDepartmentScope, warehouseCategoriesOf } from '@/lib/department-scope';
 
 export async function GET(request: NextRequest) {
   try {
@@ -112,6 +113,8 @@ export async function POST(request: NextRequest) {
     }
 
     const { receipt_type, receipt_date, delivery_note_no, note, items } = validation.data;
+    const scope = await getDepartmentScope();
+    const allowedCategories = scope ? warehouseCategoriesOf(scope) : null;
 
     await client.query('BEGIN');
     inTransaction = true;
@@ -150,8 +153,9 @@ export async function POST(request: NextRequest) {
         id: number;
         code: string;
         name: string;
+        category: string | null;
       }>(
-        `SELECT id, code, name
+        `SELECT id, code, name, category
          FROM public.product
          WHERE code = $1
            AND is_active = true
@@ -162,6 +166,9 @@ export async function POST(request: NextRequest) {
       const product = productResult.rows[0];
       if (!product) {
         throw new InventoryIssueRuleError(`Product code not found: ${item.product_code}`);
+      }
+      if (allowedCategories && !allowedCategories.includes(product.category ?? '')) {
+        throw new InventoryIssueRuleError(`สินค้า ${product.code} ไม่อยู่ในหมวดของคลังที่หน่วยงานรับผิดชอบ`);
       }
 
       const qty = Number(item.received_qty);

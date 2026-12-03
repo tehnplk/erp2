@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { parseBudgetYear } from '@/lib/budget-year';
+import { ALL_PAGE_SIZE } from '@/lib/page-size';
 
 // Common validation patterns
 const positiveNumber = z.union([z.string(), z.number()]).transform((val) => Number(val)).pipe(z.number().min(0));
@@ -13,7 +14,7 @@ const booleanField = z.coerce.boolean();
 const queryBoolean = z.string().transform((value) => value === 'true' || value === '1');
 const paginationFields = {
   page: z.coerce.number().int().min(1).optional(),
-  page_size: z.coerce.number().int().min(1).max(200).optional()
+  page_size: z.coerce.number().int().min(1).max(ALL_PAGE_SIZE).optional()
 };
 
 // Product schemas

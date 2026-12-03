@@ -1,5 +1,6 @@
 ﻿import { NextRequest } from 'next/server';
 import { apiError, apiSuccess } from '@/lib/api-response';
+import { getDepartmentScope, warehouseCategoriesOf } from '@/lib/department-scope';
 import { pgQuery } from '@/lib/pg';
 import { inventoryProductSearchQuerySchema } from '@/lib/validation/schemas';
 import { validateQuery } from '@/lib/validation/validate';
@@ -13,7 +14,9 @@ export async function GET(request: NextRequest) {
     }
 
     const { q, limit = 20 } = queryValidation.data;
-    const keyword = `%${q.trim()}%`;
+    const term = q.trim();
+    // A User receives only into the warehouse its department runs.
+    const scope = await getDepartmentScope();
 
     const result = await pgQuery<{
       id: number;
@@ -22,13 +25,18 @@ export async function GET(request: NextRequest) {
       unit: string | null;
       cost_price: number | null;
     }>(
+      // Exact and prefix matches first: a short term such as "Cr" also hits a thousand names that merely contain it.
       `SELECT id, code, name, unit, cost_price::float8
        FROM public.product
        WHERE is_active = true
-         AND (code ILIKE $1 OR name ILIKE $1)
-       ORDER BY code ASC
+         AND (code ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')
+         AND ($3::text[] IS NULL OR category = ANY($3::text[]))
+       ORDER BY
+         (lower(name) = lower($1) OR lower(code) = lower($1)) DESC,
+         (name ILIKE $1 || '%' OR code ILIKE $1 || '%') DESC,
+         code ASC
        LIMIT $2`,
-      [keyword, limit]
+      [term, limit, scope ? warehouseCategoriesOf(scope) : null]
     );
 
     return apiSuccess(result.rows);

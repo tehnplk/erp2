@@ -1,12 +1,27 @@
 ﻿import { NextResponse } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { cacheGet, cacheSet } from '@/lib/redis';
+import { getDepartmentScope, keepCategories } from '@/lib/department-scope';
+
+// A User's category filter lists only the categories in approvals its department purchases.
+const scoped = async (filters: any) => {
+  const scope = await getDepartmentScope();
+  if (!scope) return filters;
+  const result = await pgQuery<{ category: string }>(
+    `SELECT DISTINCT p.category
+     FROM public.purchase_approval_detail pad
+     JOIN public.product p ON p.code = pad.product_code
+     WHERE p.purchase_department_id = $1 AND p.category IS NOT NULL`,
+    [scope.id]
+  );
+  return keepCategories(filters, result.rows.map((row) => row.category));
+};
 
 export async function GET() {
   try {
     const cacheKey = 'erp:purchase:approvals:filters:v5';
     const cached = await cacheGet<any>(cacheKey);
-    if (cached) return NextResponse.json(cached);
+    if (cached) return NextResponse.json(await scoped(cached));
 
     const [categoryRowsResult, departmentsResult, budgetYearsResult, preparedByResult, approvedByResult, statusResult] = await Promise.all([
       pgQuery(
@@ -53,7 +68,7 @@ export async function GET() {
     };
 
     await cacheSet(cacheKey, result, 3600);
-    return NextResponse.json(result);
+    return NextResponse.json(await scoped(result));
   } catch (error) {
     console.error('Error fetching purchase approval filter options:', error);
     return NextResponse.json(

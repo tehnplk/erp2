@@ -39,6 +39,9 @@ const departmentMatchPermissions: Partial<Record<PermissionModule, PermissionAct
   '/inventory': ['view', 'create', 'edit'],
 };
 
+// Master data under ตั้งค่า: everyone reads it, only Admin changes it.
+const adminOnlyWriteModules = new Set<PermissionModule>(['/categories', '/products', '/sellers', '/departments']);
+
 const normalizePath = (pathname: string) => {
   const [pathOnly] = pathname.split('?');
   const withoutApi = pathOnly.startsWith('/api/') ? pathOnly.slice('/api'.length) : pathOnly;
@@ -75,6 +78,7 @@ export const canAccess = (user: AccessUser | null | undefined, pathname: string,
   const action = getActionForMethod(method);
   const modulePath = resolvePermissionModule(pathname);
   if (!action || !modulePath || !user) return false;
+  if (adminOnlyWriteModules.has(modulePath) && action !== 'view') return user.role === 'Admin';
 
   const normalizedRole = isUserRole(user.role) ? user.role : null;
   if (normalizedRole && rolePermissions[normalizedRole].includes(action)) {
@@ -142,6 +146,7 @@ export const getAllowedActions = (user: AccessUser | null | undefined, modulePat
   if (user.departmentId) {
     departmentMatchPermissions[modulePath]?.forEach((action) => actions.add(action));
   }
+  if (adminOnlyWriteModules.has(modulePath) && user.role !== 'Admin') return actions.has('view') ? ['view'] : [];
 
   return Array.from(actions);
 };

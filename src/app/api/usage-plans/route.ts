@@ -14,6 +14,7 @@ import {
   claimUsagePlanSequence,
 } from '@/lib/usage-plan';
 import { forbidOtherDepartment, requireUsagePlanActor } from '@/lib/usage-plan-server';
+import { getDepartmentScope } from '@/lib/department-scope';
 
 export async function GET(request: NextRequest) {
   try {
@@ -36,6 +37,8 @@ export async function GET(request: NextRequest) {
       page: validatedPage,
       page_size: validatedPageSize,
     } = queryValidation.data as any;
+    const scope = await getDepartmentScope();
+    const departmentCode = scope ? scope.code : requesting_dept_code;
 
     const orderField = order_by || 'id';
     const orderDirection = sort_order || 'desc';
@@ -66,8 +69,8 @@ export async function GET(request: NextRequest) {
       whereClauses.push(`(p.name ILIKE $${params.length} OR up.product_code ILIKE $${params.length})`);
     }
 
-    if (requesting_dept_code) {
-      params.push(requesting_dept_code);
+    if (departmentCode) {
+      params.push(departmentCode);
       whereClauses.push(`up.requesting_dept_code = $${params.length}`);
     }
 

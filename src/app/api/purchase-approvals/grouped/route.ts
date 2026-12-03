@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { pgQuery } from '@/lib/pg';
 import { apiSuccess, apiError } from '@/lib/api-response';
 import { get_approval_doc_status_code } from '@/lib/approval-doc-status';
+import { getDepartmentScope } from '@/lib/department-scope';
 
 export async function GET(request: NextRequest) {
   try {
@@ -12,7 +13,9 @@ export async function GET(request: NextRequest) {
     const category = searchParams.get('category');
     const product_type = searchParams.get('product_type');
     const product_subtype = searchParams.get('product_subtype');
-    const purchase_department = searchParams.get('purchase_department') || searchParams.get('department');
+    // A User sees only the approvals its own department purchases.
+    const scope = await getDepartmentScope();
+    const purchase_department = scope ? null : searchParams.get('purchase_department') || searchParams.get('department');
     const budget_year = searchParams.get('budget_year');
     const status = searchParams.get('status');
     const order_by = searchParams.get('order_by') || 'created_at';
@@ -88,6 +91,18 @@ export async function GET(request: NextRequest) {
           LEFT JOIN public.department d_filter ON d_filter.id = p_filter.purchase_department_id
           WHERE pad_filter.purchase_approval_id = pa.id
             AND COALESCE(d_filter.name, d_filter.department_code) = $${params.length}
+        )
+      `);
+    }
+    if (scope) {
+      params.push(scope.id);
+      whereClauses.push(`
+        EXISTS (
+          SELECT 1
+          FROM public.purchase_approval_detail pad_filter
+          JOIN public.product p_filter ON p_filter.code = pad_filter.product_code
+          WHERE pad_filter.purchase_approval_id = pa.id
+            AND p_filter.purchase_department_id = $${params.length}
         )
       `);
     }

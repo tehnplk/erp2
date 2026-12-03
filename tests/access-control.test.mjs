@@ -32,7 +32,12 @@ test('resolves app and API paths to documented permission modules', () => {
 test('applies Admin Manager and User role permissions from detail_improve.md', () => {
   assert.equal(canAccess({ role: 'Admin' }, '/api/products/1', 'DELETE'), true);
   assert.equal(canAccess({ role: 'Manager' }, '/api/products/1', 'DELETE'), false);
-  assert.equal(canAccess({ role: 'Manager' }, '/api/products/1', 'PUT'), true);
+  assert.equal(canAccess({ role: 'Manager' }, '/api/products/1', 'PUT'), false);
+  assert.equal(canAccess({ role: 'Manager' }, '/api/categories', 'POST'), false);
+  assert.equal(canAccess({ role: 'Manager' }, '/api/departments/1', 'PUT'), false);
+  assert.equal(canAccess({ role: 'Manager' }, '/api/sellers', 'GET'), true);
+  assert.equal(canAccess({ role: 'Manager' }, '/api/purchase-plans', 'POST'), true);
+  assert.equal(canAccess({ role: 'Admin' }, '/api/sellers/1', 'PUT'), true);
   assert.equal(canAccess({ role: 'User' }, '/api/products', 'GET'), true);
   assert.equal(canAccess({ role: 'User' }, '/api/products', 'POST'), false);
 });
@@ -95,7 +100,8 @@ test('decideAccess gives the route decision the middleware enforces', () => {
     [manager, '/api/users/1', 'PUT', 'forbid'],
     [admin, '/api/users/1', 'PUT', 'allow'],
     [manager, '/api/products/1', 'DELETE', 'forbid'],
-    [manager, '/api/products/1', 'PUT', 'allow'],
+    [manager, '/api/products/1', 'PUT', 'forbid'],
+    [admin, '/api/products/1', 'PUT', 'allow'],
     [userWithDepartment, '/api/usage-plans/2', 'PUT', 'allow'],
     [userWithDepartment, '/api/usage-plans', 'POST', 'forbid'],
     [userWithDepartment, '/api/usage-plans/2', 'DELETE', 'forbid'],

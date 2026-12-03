@@ -3,6 +3,7 @@ import { apiError, apiSuccess } from '@/lib/api-response';
 import { pgQuery } from '@/lib/pg';
 import { validateQuery } from '@/lib/validation/validate';
 import { inventoryStockQuerySchema } from '@/lib/validation/schemas';
+import { getDepartmentScope, warehouseCategoriesOf } from '@/lib/department-scope';
 
 type InventoryStockRow = {
   product_id: number;
@@ -48,7 +49,15 @@ export async function GET(request: NextRequest) {
     } = queryValidation.data;
 
     const whereClauses: string[] = [];
-    const params: Array<string | number> = [];
+    const params: Array<string | number | string[]> = [];
+
+    // A User sees only the categories of the warehouse its department runs.
+    const scope = await getDepartmentScope();
+    const scopeSql = scope ? 'v.category = ANY($1::text[])' : 'TRUE';
+    if (scope) {
+      params.push(warehouseCategoriesOf(scope));
+      whereClauses.push(scopeSql);
+    }
 
     if (search?.trim()) {
       params.push(`%${search.trim()}%`);
@@ -159,9 +168,10 @@ export async function GET(request: NextRequest) {
           v.category,
           v.product_type
         FROM public.inventory_stock_summary v
-        WHERE v.category IS NOT NULL OR v.product_type IS NOT NULL
+        WHERE (v.category IS NOT NULL OR v.product_type IS NOT NULL) AND ${scopeSql}
         ORDER BY v.category NULLS LAST, v.product_type NULLS LAST
-      `
+      `,
+      scope ? [params[0]] : []
     );
 
     const categoryTypeMap = new Map<string, Set<string>>();

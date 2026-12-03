@@ -2,8 +2,15 @@
 
 import { useEffect, useState } from 'react';
 import { useSession } from 'next-auth/react';
+import { canActOnAnyDepartment } from '@/lib/access-control';
 
 type OwnDepartment = { name: string; department_code: string };
+
+// True for a User: the server shows it only its own department, so the department filter is fixed.
+export function useIsDepartmentLocked() {
+  const { data: session } = useSession();
+  return Boolean(session?.user) && !canActOnAnyDepartment(session?.user?.role);
+}
 
 // The signed-in user's department, used as the default list filter. Admins get null: they see every department.
 export function useDefaultDepartment(): OwnDepartment | null {

@@ -6,11 +6,12 @@ import Swal from 'sweetalert2';
 import { ArrowUpDown } from 'lucide-react';
 import { useSysSetting } from '@/hooks/use-sys-setting';
 import { useAllowedActions } from '@/hooks/use-allowed-actions';
-import { useDefaultDepartment } from '@/hooks/use-default-department';
+import { useDefaultDepartment, useIsDepartmentLocked } from '@/hooks/use-default-department';
+import { PAGE_SIZE_OPTIONS, pageSizeLabel } from '@/lib/page-size';
 import { useGridState, writeGridParams } from '@/hooks/use-grid-state';
 import { currentBudgetYear } from '@/lib/budget-year';
 
-const GRID_DEFAULTS = { sortBy: 'id', sortOrder: 'desc', pageSizes: [20, 50, 100] } as const;
+const GRID_DEFAULTS = { sortBy: 'id', sortOrder: 'desc', pageSizes: PAGE_SIZE_OPTIONS } as const;
 
 type PurchasePlanRow = {
   id: number;
@@ -303,6 +304,7 @@ function PurchasePlansPageContent() {
   const lastPushedUrlRef = useRef('');
   const prevFilterKeyRef = useRef('');
   const defaultDepartment = useDefaultDepartment();
+  const departmentLocked = useIsDepartmentLocked();
   const appliedDefaultDepartmentRef = useRef(false);
   const [productNameFilter, setProductNameFilter] = useState(initialProductNameFilter);
   const [categoryFilter, setCategoryFilter] = useState(initialCategoryFilter);
@@ -531,7 +533,7 @@ function PurchasePlansPageContent() {
   useEffect(() => {
     if (!defaultDepartment || appliedDefaultDepartmentRef.current) return;
     appliedDefaultDepartmentRef.current = true;
-    if (!searchParams.has('purchase_department')) setPurchaseDepartmentFilter(defaultDepartment.name);
+    if (departmentLocked || !searchParams.has('purchase_department')) setPurchaseDepartmentFilter(defaultDepartment.name);
   }, [defaultDepartment]);
 
   useEffect(() => {
@@ -1365,10 +1367,11 @@ function PurchasePlansPageContent() {
             <select
               value={purchaseDepartmentFilter}
               onChange={(event) => setPurchaseDepartmentFilter(event.target.value)}
-              className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
+              disabled={departmentLocked}
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm disabled:bg-gray-100"
             >
-              <option value="">ทุกหน่วยงานจัดซื้อ</option>
-              {purchaseDepartmentOptions.map((department) => (
+              {departmentLocked ? null : <option value="">ทุกหน่วยงานจัดซื้อ</option>}
+              {(departmentLocked ? [defaultDepartment?.name ?? ''] : purchaseDepartmentOptions).map((department) => (
                 <option key={department} value={department}>{department}</option>
               ))}
             </select>
@@ -1427,9 +1430,9 @@ function PurchasePlansPageContent() {
                 className="rounded border border-gray-300 px-2 py-1 text-sm"
                 aria-label="เลือกจำนวนรายการต่อหน้า"
               >
-                <option value="20">20</option>
-                <option value="50">50</option>
-                <option value="100">100</option>
+                {PAGE_SIZE_OPTIONS.map((size) => (
+                  <option key={size} value={size}>{pageSizeLabel(size)}</option>
+                ))}
               </select>
               <button
                 type="button"

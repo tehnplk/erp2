@@ -11,6 +11,7 @@ import { canActOnAnyDepartment } from '@/lib/access-control';
 import { useDefaultDepartment } from '@/hooks/use-default-department';
 import { normalizePurchasePlanFlag, type PurchasePlanFlag } from '@/lib/purchase-plan';
 import { currentBudgetYear, parseBudgetYear } from '@/lib/budget-year';
+import { PAGE_SIZE_OPTIONS, isPageSizeOption as is_page_size_option, pageSizeLabel } from '@/lib/page-size';
 
 type UsagePlanRow = {
   id: number;
@@ -94,7 +95,7 @@ function UsagePlansPageContent() {
 
   const initial_page = Math.max(1, Number(search_params.get('page') || '1') || 1);
   const requested_page_size = Number(search_params.get('page_size') || '20');
-  const initial_page_size = [20, 50, 100].includes(requested_page_size) ? requested_page_size : 20;
+  const initial_page_size = is_page_size_option(requested_page_size) ? requested_page_size : 20;
   const initial_sort_by = search_params.get('order_by') || 'id';
   const initial_sort_order = (search_params.get('sort_order') === 'asc' ? 'asc' : 'desc') as 'asc' | 'desc';
 
@@ -258,7 +259,7 @@ function UsagePlansPageContent() {
   useEffect(() => {
     const next_page = Math.max(1, Number(search_params.get('page') || '1') || 1);
     const next_page_size_raw = Number(search_params.get('page_size') || '20');
-    const next_page_size = [20, 50, 100].includes(next_page_size_raw) ? next_page_size_raw : 20;
+    const next_page_size = is_page_size_option(next_page_size_raw) ? next_page_size_raw : 20;
     const next_sort_by = search_params.get('order_by') || 'id';
     const next_sort_order = (search_params.get('sort_order') === 'asc' ? 'asc' : 'desc') as 'asc' | 'desc';
     const next_product_code_filter = search_params.get('product_code') || '';
@@ -285,7 +286,7 @@ function UsagePlansPageContent() {
   useEffect(() => {
     if (!default_department || applied_default_department_ref.current) return;
     applied_default_department_ref.current = true;
-    if (!search_params.has('requesting_dept_code')) set_requesting_dept_code_filter(default_department.department_code);
+    if (lock_department_to_session || !search_params.has('requesting_dept_code')) set_requesting_dept_code_filter(default_department.department_code);
   }, [default_department]);
 
   useEffect(() => {
@@ -360,6 +361,7 @@ function UsagePlansPageContent() {
 
       const data = await response.json();
       set_budget_years((data.budget_years || []).slice().sort((a: number, b: number) => b - a));
+      set_unique_categories(data.categories || []);
     } catch (error) {
       console.error('failed to fetch usage plan filters', error);
     }
@@ -378,8 +380,6 @@ function UsagePlansPageContent() {
       const categories = Array.from(new Set<string>(category_list)).sort((a, b) => a.localeCompare(b));
       set_category_options(categories);
       
-      // Create unique categories and types from the data
-      const unique_cats = Array.from(new Set((payload.data || []).map((cat: any) => cat.category).filter(Boolean))) as string[];
       const unique_typs = Array.from(new Set((payload.data || []).map((cat: any) => cat.type).filter(Boolean))) as string[];
       
       // Create category-type mapping
@@ -393,7 +393,6 @@ function UsagePlansPageContent() {
         }
       });
       
-      set_unique_categories(unique_cats.sort());
       set_unique_types(unique_typs.sort());
       
       set_category_type_map(categoryTypeMap);
@@ -1018,9 +1017,9 @@ function UsagePlansPageContent() {
             <option value="all">ทุกปีงบ</option>
             {Array.from(new Set([effective_budget_year, ...budget_years])).sort((a, b) => b - a).map((year) => (<option key={year} value={String(year)}>{year}</option>))}
           </select>
-          <select value={requesting_dept_code_filter} onChange={(event) => { set_requesting_dept_code_filter(event.target.value); set_page(1); }} className="flex-1 min-w-[140px] rounded-lg border border-gray-300 px-3 py-2 text-sm">
-            <option value="">ทุกหน่วยงาน</option>
-            {departments.map((department) => (<option key={department.department_code} value={department.department_code}>{department.name}</option>))}
+          <select value={requesting_dept_code_filter} onChange={(event) => { set_requesting_dept_code_filter(event.target.value); set_page(1); }} disabled={lock_department_to_session} className="flex-1 min-w-[140px] rounded-lg border border-gray-300 px-3 py-2 text-sm disabled:bg-gray-100">
+            {lock_department_to_session ? null : <option value="">ทุกหน่วยงาน</option>}
+            {(lock_department_to_session ? form_department_options : departments).map((department) => (<option key={department.department_code} value={department.department_code}>{department.name}</option>))}
           </select>
           <select value={plan_flag_filter} onChange={(event) => { set_plan_flag_filter(event.target.value); set_page(1); }} className="flex-1 min-w-[100px] rounded-lg border border-gray-300 px-3 py-2 text-sm">
             <option value="">ทุกแผน</option>
@@ -1055,15 +1054,13 @@ function UsagePlansPageContent() {
               value={String(page_size)}
               onChange={(event) => {
                 const next_size = Number(event.target.value);
-                if (![20, 50, 100].includes(next_size)) return;
+                if (!is_page_size_option(next_size)) return;
                 set_page_size(next_size);
                 set_page(1);
               }}
               className="rounded border border-gray-300 px-2 py-1 text-sm"
             >
-              <option value="20">20</option>
-              <option value="50">50</option>
-              <option value="100">100</option>
+              {PAGE_SIZE_OPTIONS.map((size) => (<option key={size} value={size}>{pageSizeLabel(size)}</option>))}
             </select>
             <button
               type="button"
