@@ -14,7 +14,7 @@ import { isAmountOnlyCategory, normalizePurchasePlanFlag, type PurchasePlanFlag 
 const format_qty = (value: number | null | undefined) =>
   Number(value ?? 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
 import { currentBudgetYear, parseBudgetYear } from '@/lib/budget-year';
-import { PAGE_SIZE_OPTIONS, isPageSizeOption as is_page_size_option, pageSizeLabel } from '@/lib/page-size';
+import { ALL_PAGE_SIZE, PAGE_SIZE_OPTIONS, isPageSizeOption as is_page_size_option, pageSizeLabel } from '@/lib/page-size';
 
 type UsagePlanRow = {
   id: number;
@@ -103,6 +103,7 @@ function UsagePlansPageContent() {
   const initial_sort_order = (search_params.get('sort_order') === 'asc' ? 'asc' : 'desc') as 'asc' | 'desc';
 
   const [usage_plans, set_usage_plans] = useState<UsagePlanRow[]>([]);
+  const [exporting, set_exporting] = useState(false);
   const [loading, set_loading] = useState(true);
   const [saving, set_saving] = useState(false);
 
@@ -436,24 +437,68 @@ function UsagePlansPageContent() {
     }
   };
 
+  const usage_plan_params = (for_page: number, for_page_size: number) => {
+    const params = new URLSearchParams({
+      page: String(for_page),
+      page_size: String(for_page_size),
+      order_by: sort_by,
+      sort_order: sort_order,
+      budget_year: budget_year_query,
+    });
+
+    if (product_code_filter.trim()) params.set('product_code', product_code_filter.trim());
+    if (requesting_dept_code_filter.trim()) params.set('requesting_dept_code', requesting_dept_code_filter.trim());
+    if (plan_flag_filter.trim()) params.set('plan_flag', plan_flag_filter.trim());
+    if (category_filter.trim()) params.set('category', category_filter.trim());
+    if (type_filter.trim()) params.set('type', type_filter.trim());
+    return params;
+  };
+
+  const export_excel = async () => {
+    try {
+      set_exporting(true);
+      const response = await fetch(`/api/usage-plans?${usage_plan_params(1, ALL_PAGE_SIZE).toString()}`);
+      if (!response.ok) throw new Error('fetch usage plans failed');
+      const data = await response.json();
+      const rows: UsagePlanRow[] = Array.isArray(data.usage_plans) ? data.usage_plans : [];
+      const XLSX = await import('xlsx');
+      const sheet = XLSX.utils.json_to_sheet(rows.map((row, index) => {
+        const amount_only = isAmountOnlyCategory(row.category);
+        return {
+          '#': index + 1,
+          'ปีงบ': row.budget_year,
+          'ครั้งที่': row.sequence_no,
+          'รหัสสินค้า': row.product_code,
+          'ชื่อสินค้า': row.product_name,
+          'หมวด': row.category,
+          'ประเภท': row.type,
+          'ประเภทย่อย': row.subtype,
+          'หน่วยงาน': row.requesting_dept,
+          'แผน': row.plan_flag === 'นอกแผน' ? 'นอกแผน' : 'ในแผน',
+          'หน่วยนับ': row.unit,
+          'จำนวนขอ': Number(row.requested_amount ?? 0),
+          'โควต้า': Number(row.approved_quota ?? 0),
+          'ราคา/หน่วย (บาท)': amount_only ? null : Number(row.price_per_unit ?? 0),
+          'รวมมูลค่า': Number(row.approved_quota ?? 0) * Number(row.price_per_unit ?? 0),
+        };
+      }));
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, sheet, 'แผนการใช้');
+      XLSX.writeFile(book, `usage-plans-${budget_year_query}.xlsx`);
+    } catch (error) {
+      console.error(error);
+      void Swal.fire({ icon: 'error', title: 'Export ไม่สำเร็จ' });
+    } finally {
+      set_exporting(false);
+    }
+  };
+
   const fetch_usage_plans = async () => {
     const request_id = ++usage_plans_request_ref.current;
     const is_latest = () => request_id === usage_plans_request_ref.current;
     try {
       set_loading(true);
-      const params = new URLSearchParams({
-        page: String(page),
-        page_size: String(page_size),
-        order_by: sort_by,
-        sort_order: sort_order,
-        budget_year: budget_year_query,
-      });
-
-      if (product_code_filter.trim()) params.set('product_code', product_code_filter.trim());
-      if (requesting_dept_code_filter.trim()) params.set('requesting_dept_code', requesting_dept_code_filter.trim());
-      if (plan_flag_filter.trim()) params.set('plan_flag', plan_flag_filter.trim());
-      if (category_filter.trim()) params.set('category', category_filter.trim());
-      if (type_filter.trim()) params.set('type', type_filter.trim());
+      const params = usage_plan_params(page, page_size);
 
       const response = await fetch(`/api/usage-plans?${params.toString()}`);
       if (!response.ok) throw new Error('fetch usage plans failed');
@@ -1013,14 +1058,24 @@ function UsagePlansPageContent() {
     <div className="p-6 bg-gray-50 min-h-screen">
       <div className="mb-3 flex items-center justify-between">
         <h1 className="text-2xl font-semibold text-gray-900">แผนการใช้</h1>
-        <button
-          type="button"
-          onClick={open_create_form}
-          disabled={!canCreate}
-          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          เพิ่มรายการ
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => void export_excel()}
+            disabled={exporting || total_count === 0}
+            className="rounded-lg border border-green-600 bg-white px-4 py-2 text-sm font-medium text-green-700 hover:bg-green-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {exporting ? 'กำลัง Export...' : 'Export Excel'}
+          </button>
+          <button
+            type="button"
+            onClick={open_create_form}
+            disabled={!canCreate}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            เพิ่มรายการ
+          </button>
+        </div>
       </div>
 
       <div className="rounded-xl border border-gray-200 bg-white p-4">
