@@ -43,6 +43,7 @@ type PurchasePlanRow = {
   purchase_qty: number | null;
   unit_price: number | null;
   purchase_value: number | null;
+  product_is_active?: boolean | null;
 };
 
 type CategoryOption = {
@@ -1529,7 +1530,12 @@ function PurchasePlansPageContent() {
                       <td className="px-3 py-2 text-xs text-gray-700">{row.budget_year ?? '-'}</td>
                       <td className="px-3 py-2 text-xs text-gray-700">{row.product_code ?? '-'}</td>
                       <td className="px-3 py-2 text-xs text-gray-700">
-                        <div className="font-medium text-gray-900">{row.product_name ?? '-'}</div>
+                        <div className="font-medium text-gray-900">
+                          {row.product_name ?? '-'}
+                          {row.product_is_active === false && (
+                            <span className="ml-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-normal text-red-700">ปิดใช้งาน</span>
+                          )}
+                        </div>
                         <div className="text-[10px] text-amber-600">{[row.category, row.product_type, row.product_subtype].filter(Boolean).join(' - ') || '-'}</div>
                       </td>
                       <td className="px-3 py-2 text-xs text-gray-700">{row.purchase_department_name ?? '-'}</td>

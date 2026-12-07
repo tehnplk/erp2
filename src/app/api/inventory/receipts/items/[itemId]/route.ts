@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import type { PoolClient } from 'pg';
 import { pgPool } from '@/lib/pg';
+import { receivableProductSql } from '@/lib/usage-plan';
 import { apiError, apiSuccess } from '@/lib/api-response';
 import { applyLotDeltas, InventoryIssueRuleError, knownInventoryError } from '@/lib/inventory-issue';
 import { invalidateCaches } from '@/lib/redis';
@@ -70,9 +71,9 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ ite
 
     const productResult = await client.query<{ id: number }>(
       `SELECT id
-       FROM public.product
+       FROM public.product product
        WHERE code = $1
-         AND is_active = true
+         AND ${receivableProductSql('product')}
        LIMIT 1`,
       [product_code.trim()]
     );

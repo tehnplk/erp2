@@ -479,7 +479,11 @@ function ProductsPageContent() {
         resetForm();
       } else {
         const error = await response.json();
-        await Swal.fire('เกิดข้อผิดพลาด', error.error || 'เกิดข้อผิดพลาดในการบันทึกข้อมูล', 'error');
+        if (response.status === 409) {
+          await Swal.fire('ไม่สามารถบันทึกได้', error.error, 'warning');
+        } else {
+          await Swal.fire('เกิดข้อผิดพลาด', error.error || 'เกิดข้อผิดพลาดในการบันทึกข้อมูล', 'error');
+        }
       }
     } catch (error) {
       console.error('Error saving product:', error);

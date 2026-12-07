@@ -32,6 +32,7 @@ type UsagePlanRow = {
   approved_quota: number | null;
   budget_year: number | null;
   sequence_no: number | null;
+  product_is_active: boolean | null;
   has_purchase_approval: boolean;
 };
 
@@ -1184,7 +1185,12 @@ function UsagePlansPageContent() {
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-700">{row.sequence_no ?? '-'}</td>
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-700">{row.product_code || '-'}</td>
                       <td className="w-[300px] pr-2 py-2 text-xs text-gray-700">
-                        <div className="font-medium text-gray-800 text-xs break-words">{row.product_name || '-'}</div>
+                        <div className="font-medium text-gray-800 text-xs break-words">
+                          {row.product_name || '-'}
+                          {row.product_is_active === false && (
+                            <span className="ml-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-normal text-red-700">ปิดใช้งาน</span>
+                          )}
+                        </div>
                         <div className="mt-0.5 text-[10px] text-yellow-600">
                           {[row.category, row.type, row.subtype].filter(Boolean).join(' - ') || '-'}
                         </div>

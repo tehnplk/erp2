@@ -6,7 +6,8 @@ import { purchasePlanQuerySchema } from '@/lib/validation/schemas';
 import { validateQuery } from '@/lib/validation/validate';
 import { getDepartmentScope } from '@/lib/department-scope';
 
-const PURCHASE_PLAN_CACHE_VERSION = 'v10';
+const PURCHASE_PLAN_CACHE_VERSION = 'v11';
+const PURCHASE_PLAN_SELECT = 'SELECT pp.*, (SELECT p.is_active FROM public.product p WHERE p.code = pp.product_code) AS product_is_active';
 
 function buildWhereClause(filters: {
   product_name?: string;
@@ -157,7 +158,7 @@ export async function GET(request: NextRequest) {
 
       const [countResult, itemsResult] = await Promise.all([
         pgQuery(`SELECT COUNT(*)::int AS count ${baseFrom} ${whereSql}`, params),
-        pgQuery(`SELECT pp.* ${baseFrom} ${whereSql} ORDER BY ${safeOrderField} ${safeSortOrder}`, params),
+        pgQuery(`${PURCHASE_PLAN_SELECT} ${baseFrom} ${whereSql} ORDER BY ${safeOrderField} ${safeSortOrder}`, params),
       ]);
 
       const result = {
@@ -182,7 +183,7 @@ export async function GET(request: NextRequest) {
     const paginatedParams = [...params, currentPageSize, offset];
     const [countResult, itemsResult] = await Promise.all([
       pgQuery(`SELECT COUNT(*)::int AS count ${baseFrom} ${whereSql}`, params),
-      pgQuery(`SELECT pp.* ${baseFrom} ${whereSql} ORDER BY ${safeOrderField} ${safeSortOrder} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, paginatedParams),
+      pgQuery(`${PURCHASE_PLAN_SELECT} ${baseFrom} ${whereSql} ORDER BY ${safeOrderField} ${safeSortOrder} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, paginatedParams),
     ]);
 
     const result = {

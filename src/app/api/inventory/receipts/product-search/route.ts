@@ -2,6 +2,7 @@
 import { apiError, apiSuccess } from '@/lib/api-response';
 import { getDepartmentScope, warehouseCategoriesOf } from '@/lib/department-scope';
 import { pgQuery } from '@/lib/pg';
+import { receivableProductSql } from '@/lib/usage-plan';
 import { inventoryProductSearchQuerySchema } from '@/lib/validation/schemas';
 import { validateQuery } from '@/lib/validation/validate';
 
@@ -27,8 +28,8 @@ export async function GET(request: NextRequest) {
     }>(
       // Exact and prefix matches first: a short term such as "Cr" also hits a thousand names that merely contain it.
       `SELECT id, code, name, unit, cost_price::float8
-       FROM public.product
-       WHERE is_active = true
+       FROM public.product product
+       WHERE ${receivableProductSql('product')}
          AND (code ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')
          AND ($3::text[] IS NULL OR category = ANY($3::text[]))
        ORDER BY

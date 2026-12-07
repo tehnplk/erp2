@@ -4,6 +4,7 @@ import {
   usagePlanHasPurchaseApprovalSql,
   type PurchasePlanQuery,
 } from './purchase-plan.ts';
+import { budgetYearSql } from './budget-year.ts';
 
 export const USAGE_PLAN_LIMIT_MESSAGE = 'ในปีงบประมาณนี้ แผนกนี้ ขอใช้สินค้านี้ ครบ 2 ครั้งแล้ว';
 
@@ -25,6 +26,7 @@ export const USAGE_PLAN_COLUMNS_SQL = `
   up.sequence_no,
   up.created_at,
   up.updated_at,
+  p.is_active AS product_is_active,
   ${usagePlanHasPurchaseApprovalSql('up')} AS has_purchase_approval`;
 
 export const USAGE_PLAN_FROM_SQL = `
@@ -35,6 +37,18 @@ export const USAGE_PLAN_FROM_SQL = `
 // product.allow_in_plan / allow_out_of_plan, as a SQL condition for the given plan flag.
 export const productAllowsPlanFlagSql = (productAlias: string, flag: string | null | undefined) =>
   normalizePurchasePlanFlag(flag) === 'นอกแผน' ? `${productAlias}.allow_out_of_plan` : `${productAlias}.allow_in_plan`;
+
+// Deactivating a product stops new plans, not old ones: it stays receivable while a usage plan or
+// purchase approval of this or last budget year (goods ordered late can arrive after the rollover) names it.
+export const receivableProductSql = (productAlias: string) => {
+  const sinceYear = `${budgetYearSql('CURRENT_DATE')} - 1`;
+  return `(${productAlias}.is_active = true
+    OR EXISTS (SELECT 1 FROM public.usage_plan rup
+               WHERE rup.product_code = ${productAlias}.code AND rup.budget_year >= ${sinceYear})
+    OR EXISTS (SELECT 1 FROM public.purchase_approval_detail rpad
+               JOIN public.purchase_approval rpa ON rpa.id = rpad.purchase_approval_id
+               WHERE rpad.product_code = ${productAlias}.code AND COALESCE(rpad.budget_year, rpa.budget_year) >= ${sinceYear}))`;
+};
 
 // Returns an error message naming the products that are unknown, inactive, or not allowed under this flag; null when all may be planned.
 export async function checkPlannableProducts(

@@ -1,5 +1,6 @@
 ﻿import { NextRequest } from 'next/server';
 import { pgPool, pgQuery } from '@/lib/pg';
+import { receivableProductSql } from '@/lib/usage-plan';
 import { apiError, apiSuccess } from '@/lib/api-response';
 import { applyLotDeltas, buildDocNo, InventoryIssueRuleError, knownInventoryError, type LotDelta } from '@/lib/inventory-issue';
 import { invalidateCaches } from '@/lib/redis';
@@ -156,9 +157,9 @@ export async function POST(request: NextRequest) {
         category: string | null;
       }>(
         `SELECT id, code, name, category
-         FROM public.product
+         FROM public.product product
          WHERE code = $1
-           AND is_active = true
+           AND ${receivableProductSql('product')}
          LIMIT 1`,
         [item.product_code.trim()]
       );
